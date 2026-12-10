@@ -1,0 +1,1110 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="__TOKEN__">
+<title>Lokale AI</title>
+<link rel="icon" href="icoon.svg">
+<style>
+:root{
+  --bg:#f5f2ec; --vlak:#ffffff; --vlak2:#ece7de; --tekst:#1f2421; --zacht:#6b706c;
+  --accent:#2f6f5e; --accent-tekst:#ffffff; --rand:#e0dad0; --code:#f0ece4;
+  --rood:#b4432f; --geel:#f3e6c4; --schaduw:0 1px 2px rgba(0,0,0,.06),0 4px 16px rgba(0,0,0,.05);
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#161918; --vlak:#1f2322; --vlak2:#2a2f2d; --tekst:#e9e6df; --zacht:#9aa09c;
+  --accent:#6fbf9f; --accent-tekst:#0f1a16; --rand:#2f3533; --code:#262b29;
+  --rood:#e0806d; --geel:#3a3423; --schaduw:0 1px 2px rgba(0,0,0,.3);
+}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:16px/1.55 system-ui,-apple-system,"Segoe UI",Ubuntu,Cantarell,sans-serif;background:var(--bg);color:var(--tekst);display:flex}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+.knop{background:var(--vlak2);border-radius:10px;padding:8px 14px}
+.knop:hover{filter:brightness(.96)}
+.knop.hoofd{background:var(--accent);color:var(--accent-tekst);font-weight:600}
+.knop.gevaar{color:var(--rood)}
+.knop:disabled{opacity:.5;cursor:default}
+
+/* zijbalk */
+#zijbalk{width:270px;flex:none;background:var(--vlak);border-right:1px solid var(--rand);display:flex;flex-direction:column;height:100%}
+.logo{display:flex;align-items:center;gap:10px;padding:18px 18px 10px;font-weight:700;font-size:18px}
+.logo img{width:28px;height:28px}
+#nieuw{margin:6px 14px 10px;text-align:left}
+#gesprekken{flex:1;overflow:auto;padding:0 8px}
+.gesprek{display:flex;align-items:center;border-radius:8px;padding:7px 10px;margin:1px 0;cursor:pointer;color:var(--zacht)}
+.gesprek:hover{background:var(--vlak2)}
+.gesprek.actief{background:var(--vlak2);color:var(--tekst)}
+.gesprek span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px}
+.gesprek button{opacity:0;padding:0 4px;color:var(--zacht)}
+.gesprek:hover button{opacity:1}
+.onder{padding:12px 14px;border-top:1px solid var(--rand)}
+.onder .knop{width:100%;text-align:left}
+
+/* hoofdgedeelte */
+main{flex:1;display:flex;flex-direction:column;height:100%;min-width:0}
+header{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--rand);flex-wrap:wrap}
+#menuknop{display:none;font-size:20px;padding:4px 8px}
+select{background:var(--vlak);border:1px solid var(--rand);border-radius:10px;padding:7px 10px;max-width:260px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--vlak);border:1px solid var(--rand);border-radius:999px;padding:6px 12px;font-size:14px;max-width:320px}
+.chip span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.chip.aan{border-color:var(--accent);color:var(--accent)}
+.ruimte{flex:1}
+#status{font-size:13px;color:var(--zacht);max-width:190px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+
+#berichten{flex:1;overflow:auto;padding:24px 16px 8px}
+.kolom{max-width:780px;margin:0 auto}
+.bericht{margin:0 0 18px}
+.bericht.gebruiker{display:flex;justify-content:flex-end}
+.bericht.gebruiker .ballon{background:var(--accent);color:var(--accent-tekst);border-radius:18px 18px 4px 18px;padding:10px 16px;max-width:85%;white-space:pre-wrap;word-wrap:break-word}
+.bericht.ai .inhoud{word-wrap:break-word}
+.inhoud p{margin:0 0 .8em}
+.inhoud p:last-child{margin-bottom:0}
+.inhoud h1,.inhoud h2,.inhoud h3,.inhoud h4{margin:1em 0 .4em;line-height:1.3}
+.inhoud h1{font-size:1.35em}.inhoud h2{font-size:1.2em}.inhoud h3,.inhoud h4{font-size:1.05em}
+.inhoud ul,.inhoud ol{margin:0 0 .8em;padding-left:1.4em}
+.inhoud code{background:var(--code);border-radius:5px;padding:1px 5px;font:14px ui-monospace,"DejaVu Sans Mono",monospace}
+.inhoud a{color:var(--accent)}
+.codeblok{position:relative;margin:0 0 .8em}
+.codeblok pre{background:var(--code);border-radius:10px;padding:12px 14px;overflow:auto;margin:0}
+.codeblok pre code{background:none;padding:0}
+.codeblok button,.kopieer{font-size:12px;color:var(--zacht);padding:2px 8px;border-radius:6px}
+.codeblok button{position:absolute;top:6px;right:6px;background:var(--vlak)}
+.acties{margin-top:4px}
+.kopieer:hover{background:var(--vlak2)}
+details.denken{margin:0 0 10px;color:var(--zacht);font-size:14px}
+details.denken summary{cursor:pointer;user-select:none}
+details.denken div{white-space:pre-wrap;border-left:3px solid var(--rand);padding:4px 0 4px 12px;margin-top:6px;max-height:300px;overflow:auto}
+.stap{background:var(--vlak);border:1px solid var(--rand);border-radius:12px;margin:0 0 10px;font-size:14px}
+.stap summary{padding:8px 12px;cursor:pointer;display:flex;gap:8px;align-items:center;list-style:none}
+.stap summary::-webkit-details-marker{display:none}
+.stap summary .t{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stap summary .s{color:var(--zacht);font-size:12px}
+.stap pre{margin:0;padding:10px 12px;border-top:1px solid var(--rand);white-space:pre-wrap;word-wrap:break-word;max-height:320px;overflow:auto;font:13px ui-monospace,"DejaVu Sans Mono",monospace}
+.vraag{background:var(--geel);border-radius:12px;padding:12px 14px;margin:0 0 12px}
+.vraag pre{background:var(--vlak);border-radius:8px;padding:8px 10px;white-space:pre-wrap;max-height:220px;overflow:auto;font:13px ui-monospace,monospace;margin:8px 0}
+.vraag .rij{display:flex;gap:8px;flex-wrap:wrap}
+.fout{color:var(--rood);background:var(--vlak);border:1px solid var(--rand);border-radius:10px;padding:10px 14px;margin:0 0 16px}
+.cursor::after{content:"▍";animation:knip 1s steps(1) infinite;color:var(--accent)}
+@keyframes knip{50%{opacity:0}}
+
+#welkom{text-align:center;padding-top:12vh}
+#welkom h1{font-size:28px;margin:0 0 6px}
+#welkom p{color:var(--zacht);margin:0 0 22px}
+.voorbeelden{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+.voorbeelden button{background:var(--vlak);border:1px solid var(--rand);border-radius:12px;padding:10px 14px;max-width:240px;text-align:left;font-size:14px}
+.voorbeelden button:hover{border-color:var(--accent)}
+
+footer{padding:10px 16px 16px}
+.invoer{display:flex;gap:8px;align-items:flex-end;background:var(--vlak);border:1px solid var(--rand);border-radius:16px;padding:8px 8px 8px 14px;box-shadow:var(--schaduw)}
+.invoer:focus-within{border-color:var(--accent)}
+#tekst{flex:1;border:0;outline:0;background:none;resize:none;max-height:220px;padding:6px 0}
+#verstuur{width:40px;height:40px;border-radius:12px;background:var(--accent);color:var(--accent-tekst);font-size:18px;flex:none}
+#verstuur.stop{background:var(--vlak2);color:var(--tekst)}
+.tip{text-align:center;color:var(--zacht);font-size:12px;margin-top:6px}
+
+/* vensters */
+dialog{border:0;border-radius:16px;padding:0;background:var(--vlak);color:var(--tekst);box-shadow:0 10px 40px rgba(0,0,0,.25);width:min(640px,94vw);max-height:88vh}
+dialog::backdrop{background:rgba(0,0,0,.35)}
+.vkop{display:flex;align-items:center;padding:16px 20px;border-bottom:1px solid var(--rand)}
+.vkop h2{margin:0;font-size:18px;flex:1}
+.vkop button{font-size:22px;color:var(--zacht);padding:0 6px}
+.vinhoud{padding:16px 20px;overflow:auto;max-height:calc(88vh - 60px)}
+.vinhoud h3{font-size:15px;margin:18px 0 8px}
+.vinhoud h3:first-child{margin-top:0}
+.lijst{border:1px solid var(--rand);border-radius:12px;overflow:hidden}
+.lijst .item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid var(--rand)}
+.lijst .item:last-child{border-bottom:0}
+.lijst .item .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lijst .item .z{color:var(--zacht);font-size:13px}
+.lijst .leeg{padding:12px;color:var(--zacht)}
+.mapitem{cursor:pointer}
+.mapitem:hover{background:var(--vlak2)}
+.balk{height:8px;background:var(--vlak2);border-radius:999px;overflow:hidden;margin:8px 0 4px}
+.balk div{height:100%;background:var(--accent);width:0;transition:width .3s}
+.rij2{display:flex;gap:8px;align-items:center}
+.rij2 input[type=text]{flex:1;background:var(--bg);border:1px solid var(--rand);border-radius:10px;padding:8px 10px;min-width:0}
+.optie{display:flex;gap:10px;align-items:flex-start;margin:0 0 12px}
+.optie input{margin-top:5px}
+.optie small{display:block;color:var(--zacht)}
+.uitleg{color:var(--zacht);font-size:14px;margin:0 0 10px}
+#geheugenTekst{width:100%;min-height:160px;background:var(--bg);border:1px solid var(--rand);border-radius:10px;padding:10px;font:13px ui-monospace,monospace;resize:vertical}
+#mapPad{font:13px ui-monospace,monospace}
+
+/* geheugenmeter */
+#meter{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--zacht);padding:4px 6px;border-radius:8px}
+#meter:hover{background:var(--vlak2)}
+#meter .m{width:80px;height:7px;background:var(--vlak2);border-radius:999px;overflow:hidden}
+#meter .m div{height:100%;background:var(--accent);width:0;transition:width .3s}
+#meter.vol .m div{background:#c98a2b}
+#meter.over .m div{background:var(--rood)}
+.scheiding{margin:0 0 18px;color:var(--zacht);font-size:13px}
+.scheiding summary{display:flex;align-items:center;gap:10px;cursor:pointer;list-style:none}
+.scheiding summary::-webkit-details-marker{display:none}
+.scheiding summary::before,.scheiding summary::after{content:"";flex:1;border-top:1px dashed var(--rand)}
+.scheiding div{white-space:pre-wrap;background:var(--vlak);border:1px solid var(--rand);border-radius:10px;padding:10px 14px;margin-top:8px}
+
+/* bijlagen */
+.bijlagen{display:flex;flex-wrap:wrap;gap:6px}
+#klaarBijlagen{padding:0 0 8px}
+#klaarBijlagen:empty{display:none}
+.bijlage{display:inline-flex;align-items:center;gap:6px;background:var(--vlak);border:1px solid var(--rand);border-radius:10px;padding:4px 8px;font-size:13px;max-width:260px}
+.bijlage img{width:34px;height:34px;object-fit:cover;border-radius:5px}
+.bijlage span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.bijlage button{color:var(--zacht);padding:0 2px;font-size:15px}
+.ballon .bijlagen{margin-bottom:6px}
+.ballon .bijlage{background:rgba(255,255,255,.18);border-color:transparent;color:inherit}
+.ballon img.groot{max-width:240px;max-height:240px;border-radius:10px;display:block;cursor:zoom-in}
+#paperclip{width:36px;height:40px;font-size:20px;color:var(--zacht);flex:none;margin-left:-6px;border-radius:10px}
+#paperclip:hover{background:var(--vlak2)}
+#sleep{position:fixed;inset:0;background:rgba(47,111,94,.12);border:3px dashed var(--accent);display:none;align-items:center;justify-content:center;font-size:22px;font-weight:600;color:var(--accent);z-index:20;pointer-events:none}
+body.slepen #sleep{display:flex}
+#toast{position:fixed;left:50%;top:70px;transform:translateX(-50%);background:var(--tekst);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;max-width:90vw;opacity:0;transition:opacity .2s;pointer-events:none;z-index:30}
+#toast.zicht{opacity:1}
+#groot{padding:0;background:none;box-shadow:none;width:auto;max-width:95vw}
+#groot img{max-width:95vw;max-height:90vh;border-radius:10px;display:block}
+
+@media (max-width:760px){
+  #zijbalk{position:fixed;z-index:10;left:0;top:0;transform:translateX(-100%);transition:transform .2s;box-shadow:var(--schaduw)}
+  #zijbalk.open{transform:none}
+  #menuknop{display:block}
+}
+</style>
+</head>
+<body>
+
+<aside id="zijbalk">
+  <div class="logo"><img src="icoon.svg" alt="">Lokale AI</div>
+  <button id="nieuw" class="knop hoofd">＋ Nieuw gesprek</button>
+  <div id="gesprekken"></div>
+  <div class="onder"><button id="instellingenKnop" class="knop">⚙ Instellingen en modellen</button></div>
+</aside>
+
+<main>
+  <header>
+    <button id="menuknop" aria-label="Menu">☰</button>
+    <select id="model" title="Kies een model"></select>
+    <button id="mapKnop" class="chip" title="Wijs een map toe"><b>📁</b><span>Geen map</span></button>
+    <button id="webKnop" class="chip" title="Zoeken op internet aan/uit"><b>🌐</b><span>Internet</span></button>
+    <button id="zelfKnop" class="chip" title="Zelfstandig doorwerken aan/uit"><b>🚀</b><span>Zelfstandig</span></button>
+    <div class="ruimte"></div>
+    <span id="status"></span>
+    <button id="meter" title="Gespreksgeheugen"><div class="m"><div></div></div><span>0%</span></button>
+  </header>
+
+  <div id="berichten"><div class="kolom" id="kolom"></div></div>
+
+  <footer>
+    <div class="kolom">
+      <div class="bijlagen" id="klaarBijlagen"></div>
+      <div class="invoer">
+        <button id="paperclip" title="Bestand of afbeelding toevoegen">📎</button>
+        <input type="file" id="bestandInvoer" multiple hidden>
+        <textarea id="tekst" rows="1" placeholder="Stel een vraag..."></textarea>
+        <button id="verstuur" title="Versturen">➤</button>
+      </div>
+      <div class="tip">Enter = versturen · Shift+Enter = nieuwe regel · Sleep bestanden hierheen of plak een screenshot</div>
+    </div>
+  </footer>
+</main>
+<div id="sleep">Laat los om toe te voegen</div>
+<div id="toast"></div>
+<dialog id="groot"><img alt=""></dialog>
+
+<!-- Map kiezen -->
+<dialog id="mapVenster">
+  <div class="vkop"><h2>Map toewijzen</h2><button data-sluit>×</button></div>
+  <div class="vinhoud">
+    <p class="uitleg">Het model kan in deze map bestanden bekijken, lezen, schrijven en commando's uitvoeren. Daarbuiten kan het niets met je bestanden.</p>
+    <div class="rij2" style="margin-bottom:10px">
+      <button class="knop" id="mapOmhoog" title="Map hoger">↑</button>
+      <button class="knop" id="mapThuis" title="Persoonlijke map">⌂</button>
+      <input type="text" id="mapPad" spellcheck="false">
+      <button class="knop" id="mapGa">Ga</button>
+    </div>
+    <div class="lijst" id="mapLijst"></div>
+    <div class="rij2" style="margin-top:14px;justify-content:flex-end">
+      <button class="knop" id="mapGeen">Geen map</button>
+      <button class="knop hoofd" id="mapKies">Deze map kiezen</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Instellingen -->
+<dialog id="instVenster">
+  <div class="vkop"><h2>Instellingen en modellen</h2><button data-sluit>×</button></div>
+  <div class="vinhoud">
+    <h3>Geïnstalleerde modellen</h3>
+    <div class="lijst" id="modelLijst"></div>
+
+    <h3>Model downloaden</h3>
+    <p class="uitleg">Plak een naam van ollama.com of een Hugging Face-link (bijv. <code>hf.co/gebruiker/model-GGUF:Q4_K_M</code>). Hiervoor is eenmalig internet nodig.</p>
+    <div class="rij2">
+      <input type="text" id="pullNaam" placeholder="hf.co/... of modelnaam" spellcheck="false">
+      <button class="knop hoofd" id="pullKnop">Downloaden</button>
+    </div>
+    <div id="pullStatus" hidden>
+      <div class="balk"><div id="pullBalk"></div></div>
+      <div class="uitleg" id="pullTekst"></div>
+    </div>
+
+    <h3>Opties</h3>
+    <label class="optie"><input type="checkbox" id="optVragen" checked>
+      <span>Vraag toestemming voor schrijven en uitvoeren<small>Aanbevolen. Je ziet eerst wat het model wil doen. Geldt als 🚀 Zelfstandig uit staat.</small></span></label>
+    <label class="optie"><input type="checkbox" id="optNl" checked>
+      <span>Antwoord in het Nederlands</span></label>
+    <label class="optie"><span style="flex:1">Gespreksgeheugen<small>Hoeveel tekst het model tegelijk kan overzien. Meer = trager en meer videogeheugen.</small></span>
+      <select id="optCtx">
+        <option value="8192">Normaal (8K)</option>
+        <option value="16384">Groot (16K)</option>
+        <option value="32768">Heel groot (32K)</option>
+      </select></label>
+
+    <h3>Geheugen</h3>
+    <p class="uitleg">Feiten die het model zelf heeft onthouden (bijvoorbeeld nieuwe informatie van internet). Dit krijgt het bij elk gesprek mee. Je kunt het hier aanpassen of wissen.</p>
+    <textarea id="geheugenTekst" spellcheck="false"></textarea>
+    <div class="rij2" style="justify-content:flex-end;margin-top:8px">
+      <span class="uitleg" id="geheugenStatus" style="margin:0;flex:1"></span>
+      <button class="knop" id="geheugenWis">Wissen</button>
+      <button class="knop hoofd" id="geheugenOpslaan">Opslaan</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+const TOKEN = document.querySelector('meta[name=token]').content;
+const VOORKEUR_MODEL = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M";
+const MAX_STAPPEN = 30;
+const $ = s => document.querySelector(s);
+
+/* ---------- opslag ---------- */
+function laad(sleutel, standaard){ try{ const v = localStorage.getItem(sleutel); return v ? JSON.parse(v) : standaard; }catch{ return standaard; } }
+function bewaar(sleutel, waarde){ try{ localStorage.setItem(sleutel, JSON.stringify(waarde)); return true; }catch{ return false; } }
+
+let gesprekken = laad("lai.gesprekken", []);
+let instellingen = Object.assign({vragen:true, nl:true, ctx:16384, internet:true, zelfstandig:false, model:"", map:""}, laad("lai.instellingen", {}));
+let huidig = null;          // actief gesprek
+let bezig = false;
+let afbreker = null;
+let wachtOpToestemming = null;
+
+function bewaarAlles(){
+  bewaar("lai.instellingen", instellingen);
+  if(bewaar("lai.gesprekken", gesprekken.slice(0, 200))) return;
+  // opslag vol: afbeeldingen uit oudere gesprekken weghalen, daarna eventueel oude gesprekken
+  for(const g of gesprekken){
+    if(g === huidig) continue;
+    for(const b of g.berichten) if(b.bijlagen) b.bijlagen = b.bijlagen.map(x => x.soort === "afbeelding" ? {naam:x.naam, soort:"afbeelding", url:"", weg:true} : x);
+  }
+  while(!bewaar("lai.gesprekken", gesprekken) && gesprekken.length > 1) gesprekken.pop();
+}
+
+/* ---------- server ---------- */
+async function api(pad, opties={}){
+  opties.headers = Object.assign({"X-Token":TOKEN, "Content-Type":"application/json"}, opties.headers||{});
+  const r = await fetch(pad, opties);
+  if(!r.ok){
+    let melding = "Fout " + r.status;
+    try{ const j = await r.json(); if(j.error) melding = j.error; }catch{}
+    throw new Error(melding);
+  }
+  return r;
+}
+async function* regels(r){
+  const lezer = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+  for(;;){
+    const {done, value} = await lezer.read();
+    if(done) break;
+    buf += dec.decode(value, {stream:true});
+    let i;
+    while((i = buf.indexOf("\n")) >= 0){
+      const regel = buf.slice(0, i).trim(); buf = buf.slice(i+1);
+      if(regel) yield JSON.parse(regel);
+    }
+  }
+  if(buf.trim()) yield JSON.parse(buf);
+}
+
+/* ---------- tekst opmaken (eenvoudige markdown) ---------- */
+function esc(s){ return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function inline(s){
+  return s
+    .replace(/`([^`]+)`/g, (_, c) => "<code>" + c + "</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+}
+function markdown(tekst){
+  const delen = tekst.split(/```/);
+  let uit = "";
+  delen.forEach((deel, i) => {
+    if(i % 2 === 1){
+      const nl = deel.indexOf("\n");
+      const code = nl >= 0 ? deel.slice(nl+1) : deel;
+      uit += '<div class="codeblok"><button data-kopieer>Kopiëren</button><pre><code>' + esc(code.replace(/\n$/, "")) + "</code></pre></div>";
+      return;
+    }
+    const blokken = esc(deel).split(/\n{2,}/);
+    for(const blok of blokken){
+      if(!blok.trim()) continue;
+      const r = blok.split("\n");
+      if(r.every(x => /^\s*[-*•]\s+/.test(x) || !x.trim())){
+        uit += "<ul>" + r.filter(x=>x.trim()).map(x => "<li>" + inline(x.replace(/^\s*[-*•]\s+/, "")) + "</li>").join("") + "</ul>";
+      } else if(r.every(x => /^\s*\d+[.)]\s+/.test(x) || !x.trim())){
+        uit += "<ol>" + r.filter(x=>x.trim()).map(x => "<li>" + inline(x.replace(/^\s*\d+[.)]\s+/, "")) + "</li>").join("") + "</ol>";
+      } else {
+        let p = [];
+        const spoel = () => { if(p.length){ uit += "<p>" + p.map(inline).join("<br>") + "</p>"; p = []; } };
+        for(const x of r){
+          const h = x.match(/^(#{1,4})\s+(.*)/);
+          if(h){ spoel(); uit += `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`; }
+          else if(/^\s*[-*•]\s+/.test(x)){ spoel(); uit += "<ul><li>" + inline(x.replace(/^\s*[-*•]\s+/, "")) + "</li></ul>"; }
+          else p.push(x);
+        }
+        spoel();
+      }
+    }
+  });
+  return uit;
+}
+
+/* ---------- <think>-tags scheiden van het antwoord ---------- */
+function splitsDenken(tekst){
+  let denken = "", antwoord = tekst;
+  const m = antwoord.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
+  if(m){ denken = m[1]; antwoord = m[2] ? antwoord.slice(m[0].length) : ""; }
+  return {denken, antwoord: antwoord.replace(/^\s+/, "")};
+}
+
+/* ---------- gereedschap voor het model ---------- */
+const GEREEDSCHAP_MAP = [
+  {type:"function", function:{name:"list_files", description:"Toon de bestanden en mappen in een map binnen de werkmap.",
+    parameters:{type:"object", properties:{path:{type:"string", description:"Pad relatief aan de werkmap. '.' is de werkmap zelf."}}, required:[]}}},
+  {type:"function", function:{name:"read_file", description:"Lees een tekstbestand uit de werkmap.",
+    parameters:{type:"object", properties:{path:{type:"string", description:"Pad relatief aan de werkmap"}, start_line:{type:"integer", description:"Optioneel: begin bij deze regel (voor lange bestanden)"}}, required:["path"]}}},
+  {type:"function", function:{name:"write_file", description:"Maak een bestand aan of overschrijf het met de volledige nieuwe inhoud.",
+    parameters:{type:"object", properties:{path:{type:"string", description:"Pad relatief aan de werkmap"}, content:{type:"string", description:"De volledige inhoud van het bestand"}}, required:["path","content"]}}},
+  {type:"function", function:{name:"run_command", description:"Voer een bash-commando uit in de werkmap (Debian Linux). Geeft de uitvoer en exitcode terug. Geen interactieve programma's.",
+    parameters:{type:"object", properties:{command:{type:"string", description:"Het commando"}}, required:["command"]}}},
+];
+const GEREEDSCHAP_WEB = [
+  {type:"function", function:{name:"web_search", description:"Zoek op internet. Gebruik dit voor actuele informatie, nieuws, prijzen, versies, of als je iets niet zeker weet.",
+    parameters:{type:"object", properties:{query:{type:"string", description:"Zoekopdracht"}}, required:["query"]}}},
+  {type:"function", function:{name:"fetch_url", description:"Open een webpagina en lees de tekst ervan.",
+    parameters:{type:"object", properties:{url:{type:"string", description:"Volledig webadres"}}, required:["url"]}}},
+];
+const GEREEDSCHAP_GEHEUGEN = [
+  {type:"function", function:{name:"save_memory", description:"Onthoud een belangrijk feit voor toekomstige gesprekken: nieuwe informatie die je online vond en die nieuwer is dan je eigen kennis, of iets wat de gebruiker wil dat je onthoudt. Kort en concreet.",
+    parameters:{type:"object", properties:{fact:{type:"string", description:"Het feit, in één zin, met datum of bron als dat relevant is"}}, required:["fact"]}}},
+];
+const LABELS = {
+  list_files: a => ["📂", "Bekijkt map " + (a.path || ".")],
+  read_file:  a => ["📄", "Leest " + (a.path || "")],
+  write_file: a => ["✏️", "Schrijft " + (a.path || "")],
+  run_command:a => ["▶️", "Voert uit: " + (a.command || "")],
+  web_search: a => ["🔎", "Zoekt: " + (a.query || "")],
+  fetch_url:  a => ["🌐", "Opent " + (a.url || "")],
+  save_memory:a => ["🧠", "Onthoudt: " + (a.fact || "")],
+};
+const MOET_VRAGEN = new Set(["write_file", "run_command"]);
+// Ook in zelfstandige modus wordt voor deze commando's toch even gevraagd.
+const RISICO = /(^|[\s;&|(`$])(sudo|su|pkexec|rm|rmdir|shred|dd|mkfs(\.\w+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt|systemctl|kill|pkill|killall|truncate)(\s|$)|\bfind\b[^\n]*\s-delete\b|\bgit\s+(push|reset\s+--hard|clean|checkout\s+--)\b|\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z)?sh\b|>\s*\/dev\/(sd|nvme)|\bchmod\s+-R\b|\bchown\b|:\(\)\s*\{/i;
+function isRiskant(naam, args){ return naam === "run_command" && RISICO.test(String(args.command || "")); }
+function stappenMax(){ return instellingen.zelfstandig ? 100 : MAX_STAPPEN; }
+
+function argsVan(call){
+  let a = call.function && call.function.arguments;
+  if(typeof a === "string"){ try{ a = JSON.parse(a); }catch{ a = {}; } }
+  return a || {};
+}
+
+/* ---------- gesprekken ---------- */
+function nieuwGesprek(){
+  huidig = {id: Date.now().toString(36), titel: "Nieuw gesprek", berichten: [], map: instellingen.map || "", altijd: false, bijgewerkt: Date.now()};
+  tekenAlles(); $("#tekst").focus();
+}
+function openGesprek(id){
+  if(bezig) return;
+  huidig = gesprekken.find(g => g.id === id) || null;
+  if(!huidig) return nieuwGesprek();
+  instellingen.map = huidig.map || ""; bewaarAlles();
+  tekenAlles(); $("#zijbalk").classList.remove("open");
+}
+function verwijderGesprek(id){
+  gesprekken = gesprekken.filter(g => g.id !== id); bewaarAlles();
+  if(huidig && huidig.id === id) nieuwGesprek(); else tekenLijst();
+}
+function opslaan(){
+  if(!huidig || !huidig.berichten.length) return;
+  huidig.bijgewerkt = Date.now();
+  if(!gesprekken.includes(huidig)) gesprekken.unshift(huidig);
+  gesprekken.sort((a,b) => b.bijgewerkt - a.bijgewerkt);
+  bewaarAlles(); tekenLijst();
+}
+
+/* ---------- tekenen ---------- */
+function tekenLijst(){
+  const el = $("#gesprekken"); el.innerHTML = "";
+  for(const g of gesprekken){
+    const d = document.createElement("div");
+    d.className = "gesprek" + (huidig && g.id === huidig.id ? " actief" : "");
+    d.innerHTML = `<span>${esc(g.titel)}</span><button title="Verwijderen">×</button>`;
+    d.onclick = () => openGesprek(g.id);
+    d.querySelector("button").onclick = e => { e.stopPropagation(); if(confirm("Dit gesprek verwijderen?")) verwijderGesprek(g.id); };
+    el.appendChild(d);
+  }
+}
+function tekenChips(){
+  const m = $("#mapKnop"); const naam = instellingen.map ? instellingen.map.split("/").filter(Boolean).pop() || "/" : "Geen map";
+  m.querySelector("span").textContent = naam; m.title = instellingen.map || "Wijs een map toe";
+  m.classList.toggle("aan", !!instellingen.map);
+  $("#webKnop").classList.toggle("aan", !!instellingen.internet);
+  $("#webKnop").title = instellingen.internet ? "Internet zoeken staat AAN (klik om uit te zetten)" : "Internet zoeken staat UIT (klik om aan te zetten)";
+  $("#zelfKnop").classList.toggle("aan", !!instellingen.zelfstandig);
+  $("#zelfKnop").title = instellingen.zelfstandig
+    ? "Zelfstandig staat AAN: het model werkt door zonder te vragen (behalve bij riskante commando's). Klik om uit te zetten."
+    : "Zelfstandig staat UIT: het model vraagt toestemming voor schrijven en uitvoeren. Klik om aan te zetten.";
+}
+function tekenAlles(){ tekenLijst(); tekenChips(); tekenBerichten(); tekenMeter(); }
+
+function tekenBerichten(){
+  const k = $("#kolom");
+  if(!huidig || !huidig.berichten.length){
+    k.innerHTML = `<div id="welkom">
+      <h1>Waarmee kan ik helpen?</h1>
+      <p>Alles blijft op je eigen computer.${instellingen.map ? "" : " Wijs een map toe (📁) om mij met je bestanden te laten werken."}</p>
+      <div class="voorbeelden">
+        <button>Leg in eenvoudige woorden uit hoe een zonnepaneel werkt</button>
+        <button>Schrijf een vriendelijke e-mail om een afspraak te verzetten</button>
+        <button>${instellingen.map ? "Bekijk de bestanden in mijn map en vat samen wat erin staat" : "Wat is het laatste nieuws over AI?"}</button>
+      </div></div>`;
+    k.querySelectorAll(".voorbeelden button").forEach(b => b.onclick = () => { $("#tekst").value = b.textContent; verstuur(); });
+    return;
+  }
+  k.innerHTML = "";
+  huidig.berichten.forEach((b, i) => {
+    if(i === huidig.samengevatTot && huidig.samenvatting){
+      const s = document.createElement("details"); s.className = "scheiding";
+      s.innerHTML = `<summary>Alles hierboven is samengevat · klik om de samenvatting te zien</summary><div>${esc(huidig.samenvatting)}</div>`;
+      k.appendChild(s);
+    }
+    k.appendChild(tekenBericht(b, i));
+  });
+  tekenMeter();
+}
+
+function tekenBericht(b, i){
+  const d = document.createElement("div");
+  d.dataset.i = i;
+  vulBericht(d, b, i);
+  return d;
+}
+function vulBericht(d, b, i){
+  if(b.role === "user"){
+    d.className = "bericht gebruiker";
+    let bij = "";
+    if(b.bijlagen && b.bijlagen.length){
+      bij = `<div class="bijlagen">` + b.bijlagen.map(x =>
+        x.soort === "afbeelding" && x.url ? `<img class="groot" src="${x.url}" alt="${esc(x.naam)}" title="${esc(x.naam)}">`
+        : `<span class="bijlage">${x.soort === "afbeelding" ? "🖼" : "📄"}<span>${esc(x.naam)}${x.weg ? " (niet bewaard)" : ""}${x.ingekort ? " (ingekort)" : ""}</span></span>`
+      ).join("") + `</div>`;
+    }
+    d.innerHTML = `<div class="ballon">${bij}${esc(b.content)}</div>`;
+    d.querySelectorAll("img.groot").forEach(im => im.onclick = () => { $("#groot img").src = im.src; $("#groot").showModal(); });
+  } else if(b.role === "tool"){
+    d.className = "bericht";
+    const [ico, label] = (LABELS[b.tool_name] || (() => ["🔧", b.tool_name]))(b._args || {});
+    d.innerHTML = `<details class="stap"><summary><span>${ico}</span><span class="t">${esc(label)}</span><span class="s">${b._geweigerd ? "geweigerd" : "resultaat"} ▾</span></summary><pre>${esc(b.content)}</pre></details>`;
+  } else if(b.role === "assistant"){
+    d.className = "bericht ai";
+    let html = "";
+    if(b.thinking && b.thinking.trim()){
+      html += `<details class="denken"${b._live && !b.content ? " open" : ""}><summary>${b._live && !b.content ? "Denkt na…" : "Gedachtegang"}</summary><div>${esc(b.thinking.trim())}</div></details>`;
+    }
+    if(b.content) html += `<div class="inhoud">${markdown(b.content)}</div>`;
+    if(b._live && !b.content && !(b.tool_calls && b.tool_calls.length)) html += `<span class="cursor"></span>`;
+    else if(b._live) html = html.replace(/<\/div>$/, '<span class="cursor"></span></div>');
+    if(!b._live && b.content) html += `<div class="acties"><button class="kopieer" data-tekst>Kopiëren</button></div>`;
+    if(b._fout) html += `<div class="fout">${esc(b._fout)}</div>`;
+    d.innerHTML = html;
+    const knop = d.querySelector("[data-tekst]");
+    if(knop) knop.onclick = () => kopieer(b.content, knop);
+  }
+  d.querySelectorAll("[data-kopieer]").forEach(kn => kn.onclick = () => kopieer(kn.nextElementSibling.textContent, kn));
+}
+function werkBij(i){
+  const d = $("#kolom").querySelector(`[data-i="${i}"]`);
+  if(d) vulBericht(d, huidig.berichten[i], i); else $("#kolom").appendChild(tekenBericht(huidig.berichten[i], i));
+  scrollMee(); tekenMeter();
+}
+let bijnaOnder = true;
+$("#berichten").addEventListener("scroll", () => { const e = $("#berichten"); bijnaOnder = e.scrollHeight - e.scrollTop - e.clientHeight < 120; });
+function scrollMee(geforceerd){ if(geforceerd || bijnaOnder){ const e = $("#berichten"); e.scrollTop = e.scrollHeight; } }
+function kopieer(t, knop){
+  const klaar = () => { const o = knop.textContent; knop.textContent = "Gekopieerd ✓"; setTimeout(() => knop.textContent = o, 1500); };
+  if(navigator.clipboard) navigator.clipboard.writeText(t).then(klaar, () => {});
+  else { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); klaar(); }
+}
+function status(t){ $("#status").textContent = t || ""; }
+function zetBezig(b){
+  bezig = b;
+  const k = $("#verstuur"); k.classList.toggle("stop", b); k.textContent = b ? "■" : "➤"; k.title = b ? "Stoppen" : "Versturen";
+}
+
+/* ---------- systeemopdracht ---------- */
+let geheugenCache = "";
+function systeemOpdracht(metGereedschap){
+  const datum = new Date().toLocaleDateString("nl-NL", {weekday:"long", day:"numeric", month:"long", year:"numeric"});
+  let s = `Je bent een behulpzame, eerlijke assistent die lokaal draait op de computer van de gebruiker (Debian Linux). Vandaag is het ${datum}.`;
+  if(instellingen.nl) s += " Antwoord in het Nederlands, tenzij de gebruiker duidelijk een andere taal gebruikt.";
+  s += " Houd antwoorden helder en to the point.";
+  if(metGereedschap && instellingen.internet){
+    s += "\n\nJe kunt op internet zoeken (web_search) en pagina's lezen (fetch_url). Je eigen kennis heeft een einddatum en kan verouderd zijn. Zoek daarom op internet bij vragen over actuele zaken, recente gebeurtenissen, prijzen, softwareversies, of als je iets niet zeker weet. Noem de bronnen (links) die je gebruikt.";
+    s += " Als je online iets belangrijks vindt dat nieuwer is dan je eigen kennis, sla het dan kort op met save_memory, zodat je het een volgende keer weet.";
+  } else if(metGereedschap){
+    s += "\n\nJe hebt nu geen internet. Zeg het eerlijk als je informatie mogelijk verouderd is.";
+  }
+  if(metGereedschap && instellingen.map){
+    s += `\n\nDe gebruiker heeft je toegang gegeven tot de map: ${instellingen.map}\nJe kunt daarin bestanden bekijken (list_files), lezen (read_file), schrijven (write_file) en bash-commando's uitvoeren (run_command; de werkmap is deze map). Gebruik paden relatief aan deze map. Bekijk eerst wat er is voordat je iets wijzigt. Wees voorzichtig met verwijderen. Vertel na afloop kort wat je hebt gedaan.`;
+  }
+  if(metGereedschap && instellingen.zelfstandig){
+    s += "\n\nWERK ZELFSTANDIG: de gebruiker wil dat je doorwerkt tot de taak helemaal af is, zonder tussendoor te vragen of je verder mag. Maak zelf redelijke keuzes. Zoek ontbrekende informatie eerst zelf op (in de bestanden, met commando's of op internet). Controleer je werk (bijvoorbeeld door te bouwen of te testen) en los fouten zelf op. Stel de gebruiker alleen een vraag als je echt niet verder kunt of als een keuze echt van de gebruiker afhangt; stop dan en stel één duidelijke vraag. Geef aan het eind een korte samenvatting van wat je hebt gedaan.";
+  }
+  if(geheugenCache.trim()){
+    s += `\n\nDingen die je eerder hebt onthouden (deze zijn nieuwer dan je eigen kennis):\n${geheugenCache.trim()}`;
+  }
+  if(huidig && huidig.samenvatting){
+    s += `\n\nSamenvatting van het eerdere deel van dit gesprek (de berichten zelf zie je niet meer):\n${huidig.samenvatting}`;
+  }
+  return s;
+}
+async function laadGeheugen(){
+  try{ const r = await api("/werk/geheugen"); geheugenCache = (await r.json()).geheugen || ""; }catch{}
+  return geheugenCache;
+}
+
+/* ---------- versturen en het werk-lusje ---------- */
+let geenToolsVoor = new Set(laad("lai.geenTools", []));
+
+async function verstuur(){
+  if(bezig){ stop(); return; }
+  const veld = $("#tekst"); const tekst = veld.value.trim();
+  if(!tekst && !wachtend.length) return;
+  const model = $("#model").value;
+  if(!model){ openInstellingen(); return; }
+  if(!huidig) nieuwGesprek();
+  if(!huidig.berichten.length) huidig.titel = (tekst || wachtend[0].naam).slice(0, 50);
+  huidig.map = instellingen.map;
+  const bericht = {role:"user", content:tekst};
+  if(wachtend.length){ bericht.bijlagen = wachtend; wachtend = []; tekenWachtend(); }
+  huidig.berichten.push(bericht);
+  veld.value = ""; pasHoogteAan();
+  tekenBerichten(); scrollMee(true); opslaan();
+  await beantwoord(model);
+}
+
+function stop(){
+  if(afbreker) afbreker.abort();
+  if(wachtOpToestemming) wachtOpToestemming("stop");
+}
+
+function berichtenVoorModel(metGereedschap){
+  const uit = [{role:"system", content: systeemOpdracht(metGereedschap)}];
+  for(const b of huidig.berichten.slice(huidig.samengevatTot || 0)){
+    if(b.role === "user"){
+      const m = {role:"user", content: inhoudMetBijlagen(b)};
+      const afb = (b.bijlagen || []).filter(x => x.soort === "afbeelding" && x.url).map(x => x.url.split(",")[1]);
+      if(afb.length) m.images = afb;
+      uit.push(m);
+    }
+    else if(b.role === "assistant"){
+      if(!b.content && !(b.tool_calls && b.tool_calls.length)) continue;
+      const m = {role:"assistant", content:b.content || ""};
+      if(b.tool_calls && b.tool_calls.length){
+        if(!metGereedschap) continue;
+        m.tool_calls = b.tool_calls;
+      }
+      uit.push(m);
+    } else if(b.role === "tool"){
+      if(metGereedschap) uit.push({role:"tool", content:b.content, tool_name:b.tool_name});
+    }
+  }
+  return uit;
+}
+
+async function beantwoord(model){
+  zetBezig(true);
+  afbreker = new AbortController();
+  await laadGeheugen();
+  const gereedschap = gereedschapLijst();
+  let metGereedschap = !geenToolsVoor.has(model);
+  try{
+    const maxStappen = stappenMax();
+    for(let stap = 0; stap < maxStappen; stap++){
+      try{ await vatSamenAlsNodig(model, false); }
+      catch(e){ if(e.name === "AbortError") throw e; melding("Samenvatten mislukt: " + e.message); status(""); }
+      const b = {role:"assistant", content:"", thinking:"", _live:true};
+      huidig.berichten.push(b);
+      const i = huidig.berichten.length - 1;
+      werkBij(i);
+      status("Bezig…");
+
+      const body = {model, messages: berichtenVoorModel(metGereedschap), stream:true, options:{num_ctx: Number(instellingen.ctx)}};
+      if(metGereedschap) body.tools = gereedschap;
+      let r;
+      try{
+        r = await api("/api/chat", {method:"POST", body:JSON.stringify(body), signal:afbreker.signal});
+      }catch(e){
+        if(metGereedschap && /does not support tools|tools/i.test(e.message) && e.name !== "AbortError"){
+          // model kan niet met gereedschap werken: zonder opnieuw proberen
+          geenToolsVoor.add(model); bewaar("lai.geenTools", [...geenToolsVoor]);
+          metGereedschap = false; huidig.berichten.pop(); werkBijAlles();
+          meldEenmalig("Dit model ondersteunt geen bestanden, internet of geheugen. Het antwoordt alleen met eigen kennis.");
+          stap--; continue;
+        }
+        throw e;
+      }
+
+      let laatsteTeken = 0, ruw = "";
+      for await (const deel of regels(r)){
+        if(deel.error) throw new Error(deel.error);
+        const m = deel.message || {};
+        if(m.thinking) b.thinking += m.thinking;
+        if(m.content){ ruw += m.content; const s = splitsDenken(ruw); if(s.denken) b.thinking = s.denken; b.content = s.antwoord; }
+        if(m.tool_calls && m.tool_calls.length) b.tool_calls = (b.tool_calls || []).concat(m.tool_calls);
+        if(deel.done && deel.eval_count && deel.eval_duration) status(`${(deel.eval_count / (deel.eval_duration / 1e9)).toFixed(1)} woorden/s`);
+        const nu = performance.now();
+        if(nu - laatsteTeken > 60){ werkBij(i); laatsteTeken = nu; }
+      }
+      b._live = false; werkBij(i); opslaan();
+
+      if(!b.tool_calls || !b.tool_calls.length) break;
+
+      for(const call of b.tool_calls){
+        const naam = call.function && call.function.name;
+        const args = argsVan(call);
+        const t = {role:"tool", tool_name:naam, content:"", _args:args};
+        const vragen = instellingen.zelfstandig ? isRiskant(naam, args) : (MOET_VRAGEN.has(naam) && instellingen.vragen && !huidig.altijd);
+        if(vragen){
+          const antwoord = await vraagToestemming(naam, args);
+          if(antwoord === "stop") throw new DOMException("gestopt", "AbortError");
+          if(antwoord === "nee"){
+            t.content = "De gebruiker heeft deze actie geweigerd. Vraag wat de gebruiker wil, of kies een andere aanpak.";
+            t._geweigerd = true;
+            huidig.berichten.push(t); werkBij(huidig.berichten.length - 1); continue;
+          }
+          if(antwoord === "altijd") huidig.altijd = true;
+        }
+        const [ico, label] = (LABELS[naam] || (() => ["🔧", naam]))(args);
+        status(label.slice(0, 60) + "…");
+        try{
+          const r2 = await api("/werk/tool", {method:"POST", body:JSON.stringify({naam, args, map:instellingen.map}), signal:afbreker.signal});
+          t.content = kortAf(String((await r2.json()).resultaat), Math.floor(Number(instellingen.ctx) * 0.25 * TEKENS_PER_TOKEN),
+            "ingekort om in het gespreksgeheugen te passen; lees eventueel een kleiner deel");
+        }catch(e){
+          if(e.name === "AbortError") throw e;
+          t.content = "Fout: " + e.message;
+        }
+        huidig.berichten.push(t); werkBij(huidig.berichten.length - 1); opslaan();
+      }
+      if(stap === maxStappen - 1){
+        huidig.berichten.push({role:"assistant", content:"", _fout:`Gestopt na ${maxStappen} stappen. Typ "ga door" om verder te gaan.`});
+        werkBij(huidig.berichten.length - 1);
+      }
+    }
+  }catch(e){
+    const laatste = huidig.berichten[huidig.berichten.length - 1];
+    if(laatste && laatste.role === "assistant") laatste._live = false;
+    if(e.name === "AbortError"){
+      if(laatste && laatste.role === "assistant" && !laatste.content && !laatste.thinking && !laatste.tool_calls) huidig.berichten.pop();
+      status("Gestopt");
+    } else {
+      huidig.berichten.push({role:"assistant", content:"", _fout:"Er ging iets mis: " + e.message});
+      status("");
+    }
+    werkBijAlles();
+  }finally{
+    document.querySelectorAll(".vraag").forEach(v => v.remove());
+    wachtOpToestemming = null; afbreker = null;
+    zetBezig(false); opslaan(); $("#tekst").focus();
+  }
+}
+function werkBijAlles(){ tekenBerichten(); scrollMee(); }
+let gemeld = false;
+function meldEenmalig(t){ if(gemeld) return; gemeld = true; const d = document.createElement("div"); d.className = "fout"; d.textContent = t; $("#kolom").appendChild(d); }
+
+function vraagToestemming(naam, args){
+  return new Promise(klaar => {
+    const d = document.createElement("div");
+    d.className = "vraag";
+    const detail = naam === "run_command" ? args.command : `${args.path}\n\n${String(args.content || "").slice(0, 3000)}${String(args.content||"").length > 3000 ? "\n…" : ""}`;
+    const riskant = instellingen.zelfstandig;
+    d.innerHTML = `<b>${riskant ? "⚠ Dit commando kan iets verwijderen of je systeem wijzigen. Toestaan?" : naam === "run_command" ? "Mag ik dit commando uitvoeren?" : "Mag ik dit bestand schrijven?"}</b>
+      <pre>${esc(detail)}</pre>
+      <div class="rij"><button class="knop hoofd" data-a="ja">Toestaan</button>${riskant ? "" : '<button class="knop" data-a="altijd">Altijd toestaan in dit gesprek</button>'}<button class="knop gevaar" data-a="nee">Weigeren</button></div>`;
+    const einde = a => { d.remove(); wachtOpToestemming = null; status(""); klaar(a); };
+    d.querySelectorAll("button").forEach(b => b.onclick = () => einde(b.dataset.a));
+    wachtOpToestemming = einde;
+    $("#kolom").appendChild(d); scrollMee(true);
+    status("Wacht op jouw toestemming");
+  });
+}
+
+/* ---------- melding onderin ---------- */
+let toastTimer;
+function melding(t){ const e = $("#toast"); e.textContent = t; e.classList.add("zicht"); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("zicht"), 4500); }
+
+/* ---------- gespreksgeheugen: meten en samenvatten ---------- */
+const TEKENS_PER_TOKEN = 3.2;     // voorzichtige schatting voor Nederlands en code
+const TOKENS_PER_AFBEELDING = 1000;
+const SAMENVATTEN_BIJ = 0.75;      // bij 75% vol wordt het oudere deel samengevat
+
+function gereedschapLijst(){
+  return [...(instellingen.internet ? GEREEDSCHAP_WEB : []), ...GEREEDSCHAP_GEHEUGEN, ...(instellingen.map ? GEREEDSCHAP_MAP : [])];
+}
+function schatTokens(berichten, metGereedschap){
+  let t = metGereedschap ? Math.ceil(JSON.stringify(gereedschapLijst()).length / TEKENS_PER_TOKEN) : 0;
+  for(const m of berichten){
+    t += 4 + Math.ceil(((m.content || "").length + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0)) / TEKENS_PER_TOKEN);
+    if(m.images) t += m.images.length * TOKENS_PER_AFBEELDING;
+  }
+  return t;
+}
+function huidigGebruik(){
+  if(!huidig || !huidig.berichten.length) return 0;
+  const met = !geenToolsVoor.has($("#model").value);
+  return schatTokens(berichtenVoorModel(met), met);
+}
+function tekenMeter(){
+  const ctx = Number(instellingen.ctx);
+  const gebruikt = huidigGebruik();
+  const pct = Math.round(gebruikt / ctx * 100);
+  const m = $("#meter");
+  m.querySelector(".m div").style.width = Math.min(pct, 100) + "%";
+  m.querySelector("span").textContent = pct + "%";
+  m.classList.toggle("vol", pct >= 70 && pct < 100);
+  m.classList.toggle("over", pct >= 100);
+  m.title = `Gespreksgeheugen: ca. ${gebruikt.toLocaleString("nl-NL")} van ${ctx.toLocaleString("nl-NL")} tokens.\n`
+    + (huidig && huidig.samenvatting ? "Een eerder deel is al samengevat.\n" : "")
+    + `Bij ${SAMENVATTEN_BIJ * 100}% wordt het oudere deel automatisch samengevat. Klik om nu samen te vatten.`;
+}
+function kortAf(tekst, maxTekens, uitleg){
+  if(tekst.length <= maxTekens) return tekst;
+  const h = Math.floor(maxTekens / 2);
+  return tekst.slice(0, h) + `\n\n[... ${uitleg || "ingekort om in het gespreksgeheugen te passen"} ...]\n\n` + tekst.slice(-h);
+}
+function inhoudMetBijlagen(b){
+  let s = b.content || "";
+  for(const x of (b.bijlagen || [])){
+    if(x.soort === "tekst") s += `\n\nBijlage: ${x.naam}${x.ingekort ? " (ingekort)" : ""}\n\`\`\`\n${x.tekst}\n\`\`\``;
+    else if(x.soort === "afbeelding" && !x.url) s += `\n\n[Er was een afbeelding bijgevoegd (${x.naam}), maar die is niet meer beschikbaar.]`;
+  }
+  return s;
+}
+function transcript(berichten){
+  return berichten.map(m => {
+    if(m.role === "user"){
+      const namen = (m.bijlagen || []).map(x => x.naam);
+      let s = "GEBRUIKER: " + (m.content || "") + (namen.length ? ` [bijlagen: ${namen.join(", ")}]` : "");
+      for(const x of (m.bijlagen || [])) if(x.soort === "tekst") s += `\n(inhoud ${x.naam}, begin:)\n` + x.tekst.slice(0, 1500);
+      return s;
+    }
+    if(m.role === "assistant"){
+      let s = "ASSISTENT: " + (m.content || "");
+      if(m.tool_calls && m.tool_calls.length) s += "\n[acties: " + m.tool_calls.map(c => (c.function && c.function.name) + " " + JSON.stringify(argsVan(c)).slice(0, 300)).join("; ") + "]";
+      return s;
+    }
+    if(m.role === "tool") return `RESULTAAT (${m.tool_name}): ` + kortAf(m.content || "", 1500, "ingekort");
+    return "";
+  }).filter(Boolean).join("\n\n");
+}
+
+async function vatSamenAlsNodig(model, geforceerd){
+  const ctx = Number(instellingen.ctx);
+  if(!geforceerd && huidigGebruik() < ctx * SAMENVATTEN_BIJ) return false;
+  const b = huidig.berichten, start = huidig.samengevatTot || 0;
+
+  // recente berichten behouden (tot ongeveer 35% van het geheugen)
+  let budget = ctx * 0.35 * TEKENS_PER_TOKEN, i = b.length;
+  while(i > start + 1){
+    const m = b[i - 1];
+    const lengte = inhoudMetBijlagen(m).length + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
+    if(lengte > budget) break;
+    budget -= lengte; i--;
+  }
+  // knippen bij een vraag van de gebruiker, anders bij een antwoord (nooit midden in een actie)
+  let knip = -1;
+  for(let j = i; j < b.length && knip < 0; j++) if(b[j].role === "user") knip = j;
+  for(let j = i; j < b.length && knip < 0; j++) if(b[j].role === "assistant") knip = j;
+  for(let j = b.length - 1; j > start && knip < 0; j--) if(b[j].role === "user" || b[j].role === "assistant") knip = j;
+  if(knip <= start){ if(geforceerd) melding("Er is nog niets om samen te vatten."); return false; }
+
+  status("Gesprek samenvatten…");
+  const tekst = kortAf(transcript(b.slice(start, knip)), Math.floor(ctx * 0.6 * TEKENS_PER_TOKEN), "deel weggelaten");
+  const vraag = (huidig.samenvatting ? `Eerdere samenvatting:\n${huidig.samenvatting}\n\n` : "") + `Vervolg van het gesprek:\n${tekst}`;
+  const r = await api("/api/chat", {method:"POST", signal: afbreker ? afbreker.signal : undefined, body: JSON.stringify({
+    model, stream:false, options:{num_ctx: ctx},
+    messages:[
+      {role:"system", content:"Je maakt beknopte maar volledige samenvattingen van gesprekken tussen een gebruiker en een AI-assistent, zodat het gesprek later naadloos kan worden voortgezet. Bewaar: de doelen en vragen van de gebruiker, besluiten, belangrijke feiten en cijfers, bestandsnamen en paden, wat er al gedaan of gewijzigd is, en wat nog openstaat. Schrijf in het Nederlands, in korte opsommingstekens, maximaal 400 woorden. Geef alleen de samenvatting."},
+      {role:"user", content: vraag},
+    ]})});
+  const j = await r.json();
+  const samenvatting = splitsDenken((j.message && j.message.content) || "").antwoord.trim();
+  if(!samenvatting){ status(""); return false; }
+  huidig.samenvatting = samenvatting;
+  huidig.samengevatTot = knip;
+  opslaan(); tekenBerichten(); scrollMee(true); status("");
+  return true;
+}
+$("#meter").onclick = async () => {
+  if(bezig || !huidig || huidig.berichten.length < 3) return melding(bezig ? "Even wachten tot het antwoord klaar is." : "Het gesprek is nog te kort om samen te vatten.");
+  const model = $("#model").value;
+  if(!model || !confirm("Het oudere deel van dit gesprek nu samenvatten? Je ziet de berichten nog wel, maar het model krijgt alleen de samenvatting.")) return;
+  zetBezig(true); afbreker = new AbortController();
+  try{ await vatSamenAlsNodig(model, true); }
+  catch(e){ if(e.name !== "AbortError") melding("Samenvatten mislukt: " + e.message); status(""); }
+  finally{ afbreker = null; zetBezig(false); }
+};
+
+/* ---------- bijlagen ---------- */
+let wachtend = [];
+const AFBEELDING = /^image\/(png|jpe?g|webp|gif|bmp)$/;
+const zienCache = {};
+async function kanZien(model){
+  if(!model) return false;
+  if(model in zienCache) return zienCache[model];
+  try{
+    const r = await api("/api/show", {method:"POST", body:JSON.stringify({model, name:model})});
+    zienCache[model] = ((await r.json()).capabilities || []).includes("vision");
+  }catch{ return false; }
+  return zienCache[model];
+}
+function verklein(bestand){
+  return new Promise((klaar, fout) => {
+    const img = new Image(), u = URL.createObjectURL(bestand);
+    img.onload = () => {
+      const s = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.width * s)); c.height = Math.max(1, Math.round(img.height * s));
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(u); klaar(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(u); fout(new Error("kon de afbeelding niet openen")); };
+    img.src = u;
+  });
+}
+async function voegBestandenToe(lijst){
+  const model = $("#model").value;
+  for(const f of lijst){
+    const naam = f.name || "afbeelding.png";
+    try{
+      if(AFBEELDING.test(f.type)){
+        if(!(await kanZien(model))){ melding(`${naam}: dit model kan geen afbeeldingen bekijken. Kies een model met beeldondersteuning.`); continue; }
+        wachtend.push({naam, soort:"afbeelding", url: await verklein(f)});
+      } else if(f.type === "application/pdf" || /\.pdf$/i.test(naam)){
+        melding(`${naam}: PDF's worden (nog) niet ondersteund. Kopieer de tekst en plak die in de chat.`);
+      } else if(f.size > 5_000_000){
+        melding(`${naam} is te groot (max. 5 MB).`);
+      } else {
+        const buf = await f.arrayBuffer();
+        if(new Uint8Array(buf.slice(0, 8192)).includes(0)){ melding(`${naam} is geen tekstbestand.`); continue; }
+        const ruw = new TextDecoder().decode(buf);
+        const max = Math.floor(Number(instellingen.ctx) * 0.4 * TEKENS_PER_TOKEN);
+        const tekst = kortAf(ruw, max, "midden weggelaten omdat het bestand te groot is");
+        if(tekst !== ruw) melding(`${naam} is groot: alleen het begin en eind gaan mee. Tip: wijs de map toe, dan kan het model het hele bestand lezen.`);
+        wachtend.push({naam, soort:"tekst", tekst, ingekort: tekst !== ruw});
+      }
+    }catch(e){ melding(`${naam}: ${e.message}`); }
+  }
+  tekenWachtend();
+}
+function tekenWachtend(){
+  const el = $("#klaarBijlagen"); el.innerHTML = "";
+  wachtend.forEach((x, i) => {
+    const d = document.createElement("span"); d.className = "bijlage";
+    d.innerHTML = (x.soort === "afbeelding" ? `<img src="${x.url}" alt="">` : "📄") + `<span>${esc(x.naam)}</span><button title="Weghalen">×</button>`;
+    d.querySelector("button").onclick = () => { wachtend.splice(i, 1); tekenWachtend(); };
+    el.appendChild(d);
+  });
+}
+$("#paperclip").onclick = () => $("#bestandInvoer").click();
+$("#bestandInvoer").onchange = e => { voegBestandenToe([...e.target.files]); e.target.value = ""; };
+$("#tekst").addEventListener("paste", e => {
+  const files = [...(e.clipboardData && e.clipboardData.files || [])];
+  if(files.length){ e.preventDefault(); voegBestandenToe(files); }
+});
+let sleepTeller = 0;
+const heeftBestanden = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+document.addEventListener("dragenter", e => { if(!heeftBestanden(e)) return; e.preventDefault(); sleepTeller++; document.body.classList.add("slepen"); });
+document.addEventListener("dragover", e => { if(heeftBestanden(e)) e.preventDefault(); });
+document.addEventListener("dragleave", e => { if(!heeftBestanden(e)) return; if(--sleepTeller <= 0){ sleepTeller = 0; document.body.classList.remove("slepen"); } });
+document.addEventListener("drop", e => {
+  if(!heeftBestanden(e)) return;
+  e.preventDefault(); sleepTeller = 0; document.body.classList.remove("slepen");
+  voegBestandenToe([...e.dataTransfer.files]);
+});
+$("#groot").onclick = () => $("#groot").close();
+
+/* ---------- modellen ---------- */
+let modellen = [];
+async function laadModellen(){
+  try{
+    const r = await api("/api/tags");
+    modellen = ((await r.json()).models || []).sort((a,b) => a.name.localeCompare(b.name));
+    status("");
+  }catch(e){
+    modellen = [];
+    status("⚠ " + e.message);
+  }
+  const s = $("#model"); s.innerHTML = "";
+  if(!modellen.length){ s.innerHTML = `<option value="">Geen model — download er een</option>`; }
+  for(const m of modellen){
+    const o = document.createElement("option"); o.value = m.name; o.textContent = korteNaam(m.name); s.appendChild(o);
+  }
+  const keuze = [instellingen.model, VOORKEUR_MODEL].find(n => modellen.some(m => m.name === n));
+  if(keuze) s.value = keuze;
+  tekenModelLijst();
+}
+function korteNaam(n){
+  const m = n.match(/^hf\.co\/[^/]+\/(.+)$/);
+  return m ? m[1].replace(/-GGUF/i, "") : n;
+}
+function gb(b){ return (b / 1e9).toFixed(1).replace(".", ",") + " GB"; }
+function tekenModelLijst(){
+  const l = $("#modelLijst"); l.innerHTML = "";
+  if(!modellen.length){ l.innerHTML = `<div class="leeg">Nog geen modellen. Download er hieronder een.</div>`; }
+  for(const m of modellen){
+    const d = document.createElement("div"); d.className = "item";
+    d.innerHTML = `<span class="n" title="${esc(m.name)}">${esc(korteNaam(m.name))}</span><span class="z">${gb(m.size)}</span><button class="knop gevaar">Verwijderen</button>`;
+    d.querySelector("button").onclick = async () => {
+      if(!confirm(`${korteNaam(m.name)} verwijderen? Je moet het daarna opnieuw downloaden om het te gebruiken.`)) return;
+      try{ await api("/api/delete", {method:"DELETE", body:JSON.stringify({model:m.name, name:m.name})}); }catch(e){ alert(e.message); }
+      laadModellen();
+    };
+    l.appendChild(d);
+  }
+  if(!modellen.some(m => m.name === VOORKEUR_MODEL) && !$("#pullNaam").value) $("#pullNaam").value = VOORKEUR_MODEL;
+}
+function normaliseerModel(n){
+  n = n.trim();
+  const m = n.match(/^https?:\/\/(?:www\.)?huggingface\.co\/([^/]+\/[^/?#]+)/i);
+  if(m) return "hf.co/" + m[1];
+  return n.replace(/^ollama (pull|run) /, "");
+}
+async function downloadModel(){
+  const naam = normaliseerModel($("#pullNaam").value);
+  if(!naam) return;
+  const knop = $("#pullKnop"); knop.disabled = true;
+  $("#pullStatus").hidden = false; $("#pullBalk").style.width = "0"; $("#pullTekst").textContent = "Verbinden…";
+  try{
+    const r = await api("/api/pull", {method:"POST", body:JSON.stringify({model:naam, name:naam, stream:true})});
+    for await (const d of regels(r)){
+      if(d.error) throw new Error(d.error);
+      if(d.total && d.completed){
+        const pct = d.completed / d.total * 100;
+        $("#pullBalk").style.width = pct + "%";
+        $("#pullTekst").textContent = `Downloaden… ${gb(d.completed)} van ${gb(d.total)} (${pct.toFixed(0)}%)`;
+      } else if(d.status){
+        $("#pullTekst").textContent = vertaalStatus(d.status);
+      }
+    }
+    $("#pullBalk").style.width = "100%"; $("#pullTekst").textContent = "Klaar! Het model staat nu in de lijst.";
+    instellingen.model = naam; bewaarAlles(); $("#pullNaam").value = "";
+    await laadModellen();
+  }catch(e){
+    $("#pullTekst").textContent = "Mislukt: " + e.message + (/(dial|lookup|connect|network)/i.test(e.message) ? " (is er internet?)" : "");
+  }finally{ knop.disabled = false; }
+}
+function vertaalStatus(s){
+  if(s === "success") return "Klaar!";
+  if(s.startsWith("pulling manifest")) return "Gegevens ophalen…";
+  if(s.startsWith("verifying")) return "Controleren…";
+  if(s.startsWith("writing")) return "Opslaan…";
+  if(s.startsWith("pulling")) return "Downloaden…";
+  return s;
+}
+
+/* ---------- instellingen ---------- */
+async function openInstellingen(){
+  $("#optVragen").checked = instellingen.vragen;
+  $("#optNl").checked = instellingen.nl;
+  $("#optCtx").value = String(instellingen.ctx);
+  $("#geheugenTekst").value = await laadGeheugen();
+  $("#geheugenStatus").textContent = "";
+  $("#instVenster").showModal();
+  laadModellen();
+}
+$("#optVragen").onchange = e => { instellingen.vragen = e.target.checked; bewaarAlles(); };
+$("#optNl").onchange = e => { instellingen.nl = e.target.checked; bewaarAlles(); };
+$("#optCtx").onchange = e => { instellingen.ctx = Number(e.target.value); bewaarAlles(); tekenMeter(); };
+$("#geheugenOpslaan").onclick = async () => {
+  try{ await api("/werk/geheugen", {method:"POST", body:JSON.stringify({geheugen:$("#geheugenTekst").value})}); geheugenCache = $("#geheugenTekst").value; $("#geheugenStatus").textContent = "Opgeslagen ✓"; }
+  catch(e){ $("#geheugenStatus").textContent = e.message; }
+};
+$("#geheugenWis").onclick = () => { if(confirm("Het hele geheugen wissen?")){ $("#geheugenTekst").value = ""; $("#geheugenOpslaan").click(); } };
+$("#pullKnop").onclick = downloadModel;
+$("#pullNaam").onkeydown = e => { if(e.key === "Enter") downloadModel(); };
+
+/* ---------- map kiezen ---------- */
+let mapNu = "";
+async function bladeren(pad){
+  try{
+    const r = await api("/werk/bladeren?pad=" + encodeURIComponent(pad || ""));
+    const d = await r.json();
+    mapNu = d.pad; $("#mapPad").value = d.pad;
+    $("#mapOmhoog").disabled = !d.ouder; $("#mapOmhoog").dataset.pad = d.ouder || "";
+    $("#mapThuis").dataset.pad = d.thuis;
+    const l = $("#mapLijst"); l.innerHTML = "";
+    if(!d.mappen.length) l.innerHTML = `<div class="leeg">Geen submappen</div>`;
+    for(const naam of d.mappen){
+      const it = document.createElement("div"); it.className = "item mapitem";
+      it.innerHTML = `<span>📁</span><span class="n">${esc(naam)}</span><span class="z">›</span>`;
+      it.onclick = () => bladeren(d.pad.replace(/\/$/, "") + "/" + naam);
+      l.appendChild(it);
+    }
+  }catch(e){ $("#mapLijst").innerHTML = `<div class="leeg">${esc(e.message)}</div>`; }
+}
+$("#mapKnop").onclick = () => { $("#mapVenster").showModal(); bladeren(instellingen.map || ""); };
+$("#mapOmhoog").onclick = e => bladeren(e.currentTarget.dataset.pad);
+$("#mapThuis").onclick = e => bladeren(e.currentTarget.dataset.pad);
+$("#mapGa").onclick = () => bladeren($("#mapPad").value);
+$("#mapPad").onkeydown = e => { if(e.key === "Enter") bladeren($("#mapPad").value); };
+$("#mapKies").onclick = () => kiesMap(mapNu);
+$("#mapGeen").onclick = () => kiesMap("");
+function kiesMap(pad){
+  instellingen.map = pad;
+  if(huidig){ huidig.map = pad; huidig.altijd = false; }
+  bewaarAlles(); tekenChips(); tekenMeter(); $("#mapVenster").close();
+  if(!huidig || !huidig.berichten.length) tekenBerichten();
+}
+
+/* ---------- overige bediening ---------- */
+$("#zelfKnop").onclick = () => {
+  instellingen.zelfstandig = !instellingen.zelfstandig; bewaarAlles(); tekenChips();
+  melding(instellingen.zelfstandig ? "Zelfstandig AAN: het model werkt door zonder te vragen. Alleen bij riskante commando's vraagt het nog toestemming." : "Zelfstandig UIT: het model vraagt weer toestemming voor schrijven en uitvoeren.");
+};
+$("#webKnop").onclick = () => { instellingen.internet = !instellingen.internet; bewaarAlles(); tekenChips(); tekenMeter(); };
+$("#model").onchange = e => { instellingen.model = e.target.value; bewaarAlles(); tekenMeter(); };
+$("#nieuw").onclick = () => { if(!bezig){ nieuwGesprek(); $("#zijbalk").classList.remove("open"); } };
+$("#instellingenKnop").onclick = openInstellingen;
+$("#menuknop").onclick = () => $("#zijbalk").classList.toggle("open");
+$("#verstuur").onclick = verstuur;
+document.querySelectorAll("[data-sluit]").forEach(b => b.onclick = () => b.closest("dialog").close());
+const veld = $("#tekst");
+function pasHoogteAan(){ veld.style.height = "auto"; veld.style.height = Math.min(veld.scrollHeight, 220) + "px"; }
+veld.addEventListener("input", pasHoogteAan);
+veld.addEventListener("keydown", e => { if(e.key === "Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); if(!bezig) verstuur(); } });
+
+/* ---------- start ---------- */
+// oude, half-afgemaakte berichten opruimen
+for(const g of gesprekken) for(const b of g.berichten) delete b._live;
+nieuwGesprek();
+laadModellen().then(() => { if(!modellen.length && !$("#status").textContent.startsWith("⚠")) openInstellingen(); });
+setInterval(() => { if(!bezig && $("#status").textContent.startsWith("⚠")) laadModellen(); }, 5000);
+</script>
+</body>
+</html>

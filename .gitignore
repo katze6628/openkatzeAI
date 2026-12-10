@@ -1,0 +1,11 @@
+# Privégegevens: blijven alleen op je eigen computer
+geheugen.md
+gesprekken/
+
+# Python
+__pycache__/
+*.pyc
+
+# Tijdelijke bestanden
+.lai-*
+*.log
