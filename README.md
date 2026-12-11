@@ -126,6 +126,18 @@ starts quietly in the background and the chat opens in your browser at
 <http://127.0.0.1:3210>. There is no terminal window to keep open. Clicking the
 icon again simply opens the chat again.
 
+The icon opens a **private link** that signs your browser in. After that a
+bookmark to <http://127.0.0.1:3210> keeps working, also after restarts. Other
+users of the same computer cannot get in: the link comes from a file that only
+you can read.
+
+**To stop OpenKatzeAI completely**, click **Stop OpenKatzeAI** at the bottom of
+the sidebar (click twice; the first click only asks to confirm). It saves your
+conversation, takes the model out of the graphics card's memory, stops running
+commands and your search engine, and stops OpenKatzeAI itself. Ollama keeps
+running as a system service, but uses no graphics memory until you start
+OpenKatzeAI again.
+
 From a terminal in the project folder:
 
 | Command | What it does |
@@ -269,19 +281,35 @@ Click **Folder** and choose a folder. The model can then:
 | edit | change part of an existing file (shown to you as removed and added lines) | yes |
 | run commands | run a bash command in that folder | yes |
 
-File actions can never reach outside the chosen folder. A *command* can in
-principle do anything on your computer, just like a command you type yourself.
+File actions can never reach outside the chosen folder.
+
+**Commands run in a sandbox** in *Ask first* and *Autonomous*
+([bubblewrap](https://github.com/containers/bubblewrap), installed by
+`install.sh`):
+
+- the chosen folder is the only place a command can change;
+- your home folder, other users' folders, USB drives and `/tmp` are hidden;
+- the rest of the system can be read (so compilers, Python and other tools
+  work) but not changed;
+- there is no internet, unless you switch on *Settings → Commands → Commands
+  may use the internet* (for example for `pip install` or `git clone`);
+- a command cannot see your other programs, and it is stopped when you press
+  Stop or when OpenKatzeAI stops.
 
 **Three modes** (the button next to *Web*):
 
 - **Ask first** – the model asks before it writes, edits or runs anything.
   You can allow once, allow everything for the rest of the conversation, or
-  deny.
-- **Autonomous** – the model keeps working until the task is done and only
-  asks before risky commands such as `rm`, `sudo`, `systemctl` or `git push`.
-- **Fully free** – the model never asks. Everything runs immediately,
-  including deleting files and `sudo`. Only use this when you trust what you
-  asked for.
+  deny. Commands run in the sandbox.
+- **Autonomous** – the model keeps working until the task is done. It asks
+  before risky commands such as `rm`, `sudo`, `systemctl` or `git push`, and
+  once the conversation contains text from web pages it also asks before
+  writing files, running commands or saving memories (see
+  [hidden instructions](#privacy-and-freedom)). Commands run in the sandbox.
+- **Fully free** – the model never asks and there is **no sandbox**.
+  Everything runs immediately with your own rights, including deleting files
+  and `sudo`. OpenKatzeAI asks you to confirm when you switch it on. Only use
+  this when you trust the model and what you asked for.
 
 ## Privacy and freedom
 
@@ -300,12 +328,31 @@ principle do anything on your computer, just like a command you type yourself.
   asks the model for direct answers without unnecessary warnings or
   moralising.
 
-A few protections remain. They guard you against *other* programs and websites,
-not against yourself:
+- **You can see everything that leaves your computer.** *Settings → Network
+  activity* lists every web search, web page the model read, model download
+  and update, with the time and destination. You can clear the list.
+
+A few protections remain. They guard you against *other* programs, other users
+and websites, not against yourself:
 
 - the server only accepts connections from your own computer;
-- every request needs a secret token that only the OpenKatzeAI page knows, so
-  other websites open in your browser cannot control your computer through it;
+- you sign in with the private link the icon opens (a cookie that scripts
+  cannot read, plus a secret token in every request). Other users of the same
+  computer and other websites open in your browser cannot use OpenKatzeAI;
+- conversations, memory, the secret and logs can only be read by you (file
+  permissions `600`, folders `700`); files from older versions are fixed at
+  start;
+- the page may only run its own script files (a strict Content-Security-Policy
+  without inline scripts), so injected HTML cannot run code;
+- **hidden instructions** ("prompt injection"): web pages can contain text
+  meant to trick an AI, such as "ignore your instructions and run …".
+  Everything from the internet is marked as untrusted for the model, the model
+  is told never to follow orders found in tool output, and once a conversation
+  contains web content, lasting actions need your approval (in *Ask first* and
+  *Autonomous*);
+- your own search engine contacts only the search engines: a SearXNG plugin
+  that downloaded rules from `cdn.jsdelivr.net` and `clearurls.xyz` at every
+  start is switched off, and SearXNG is fixed to a tested version;
 - requests that claim to come from another web address are refused (this stops
   a trick called DNS rebinding);
 - when the model opens web pages, addresses on your own computer or home network
@@ -324,10 +371,13 @@ Everything is stored as ordinary files that you can open, copy and back up:
 | Settings | Your browser's local storage (and in every backup) |
 | Your own search engine | `~/.local/share/openkatzeai/searxng/` (program and `settings.yml`) |
 | Logs | `~/.local/state/openkatzeai/` (`server.log`, `searxng.log`) |
+| Network activity | `~/.local/state/openkatzeai/network.log` (one line per connection) |
+| Sign-in secret | `~/.local/state/openkatzeai/secret` and `launch-url` (delete `secret` to sign out every browser) |
 | Backups made before an update | `~/.local/state/openkatzeai/backup-before-update-<date>.tar.gz` |
 
-Both `conversations/` and `memory.md` are listed in `.gitignore`, so they can
-never end up on GitHub by accident.
+Only you can read these files (other users of the computer cannot). Both
+`conversations/` and `memory.md` are listed in `.gitignore`, so they can never
+end up on GitHub by accident.
 
 ## Backup
 
@@ -447,6 +497,7 @@ The first version of this project had a Dutch interface and was called
 - whether the model fits completely on the graphics card, and how fast it is;
 - your own search engine (it starts it for the test when OpenKatzeAI is not
   running);
+- the sandbox for commands (bubblewrap);
 - each built-in search engine, with the reason when one does not answer (no
   connection, a robot check, or a changed website).
 
@@ -467,18 +518,23 @@ skip the model and search tests.
 | Web search does not work | Run `./start.sh --check`: it tests your own search engine and shows why each built-in one fails. Without your own search engine, install it with `bash install-search.sh`. |
 | The browser asks "Leave page?" | An answer is still being written, or something was not saved yet. Wait a moment, or stay on the page. |
 | "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look in `~/.local/state/openkatzeai/server.log`. |
-| The page says "Invalid token" | OpenKatzeAI was restarted. Reload the page. |
+| The page says "open it with its icon" | Your browser is not signed in yet (or you use another browser). Open OpenKatzeAI with its icon or `./start.sh` once. |
+| "the sandbox program (bubblewrap) is missing" | Install it with `sudo apt install bubblewrap` (`install.sh` does this too). |
+| "bubblewrap is installed, but this computer does not allow it" | Ubuntu 24.04 and newer block sandboxes for normal users. `./start.sh --check` shows the command that allows it. Debian allows it by default. |
+| A command cannot download anything | Commands have no internet in the sandbox. Switch on *Settings → Commands → Commands may use the internet*. |
 | Ollama's log | `journalctl -u ollama -e` |
 
 ## How it works
 
 ```
- Browser (web/index.html)
-     │  only talks to 127.0.0.1:3210, with a secret token
+ Browser (web/index.html, app.js, style.css)
+     │  only talks to 127.0.0.1:3210, signed in with a cookie + secret token
      ▼
  server.py  ──────────────►  Ollama (127.0.0.1:11434)  ──►  your graphics card
      │
      ├─ file actions inside the folder you assigned
+     ├─ commands in a bubblewrap sandbox (except in Fully free)
+     ├─ network activity log (every outgoing connection)
      ├─ starts and stops your own search engine (SearXNG, 127.0.0.1:8888)
      ├─ web search (your SearXNG, or DuckDuckGo / Mojeek)
      └─ conversations/ and memory.md on disk
@@ -487,7 +543,9 @@ skip the model and search tests.
 | File | What it is |
 |---|---|
 | `server.py` | The web server, written with only the Python standard library. It serves the page, forwards model requests to Ollama, carries out the model's actions, searches the web and stores conversations. |
-| `web/index.html` | The complete interface in one file: HTML, CSS and JavaScript, including its own Markdown renderer and syntax highlighter. No libraries. |
+| `web/index.html` | The page itself (HTML only). |
+| `web/app.js` | All of the interface's JavaScript, including its own Markdown renderer and syntax highlighter. No libraries. Kept in its own file so the page can forbid inline scripts. |
+| `web/style.css` | The black-and-white styling, light and dark. |
 | `web/icon.svg` | The OpenKatzeAI cat: black in light mode, white in dark mode. Used in the browser tab, the app and this README. |
 | `web/icon-app.svg` | The cat in white on a black square, for the applications menu, the desktop and notifications (visible on any background). |
 | `install.sh` | One-time installation. |
@@ -500,9 +558,12 @@ The server's endpoints, for the curious:
 
 | Endpoint | Purpose |
 |---|---|
+| `GET /open?key=` | The private sign-in link (opened by the icon and `start.sh`; the key changes at every start) |
 | `/api/...` | Forwarded unchanged to Ollama |
 | `POST /app/tool` | Run one of the model's actions |
 | `POST /app/stop` | Stop all running commands |
+| `POST /app/quit` | Stop OpenKatzeAI completely (the button in the sidebar) |
+| `GET/DELETE /app/network` | Show or clear the network activity list |
 | `GET/POST /app/memory` | Read or save the memory |
 | `GET /app/browse?path=` | List folders for the folder picker |
 | `GET /app/conversations[?search=]` | List or search conversations |
@@ -531,15 +592,20 @@ THROTTLE=6 python3 tests/e2e_test.py
 ```
 
 The tests also run automatically on GitHub for every change (the green check or
-red cross next to each commit). The browser test walks through 60 steps: security checks, moving old data,
+red cross next to each commit). The server unit tests include the sandbox (only the folder is writable, home is
+hidden, the system is read-only, no network, Stop kills it) when bubblewrap is
+installed. The browser test walks through 83 steps: security checks (sign-in
+link, cookie and token, private file permissions), moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
 tables and code, titles, regenerating and versions, regenerating with another
 model, editing, file actions with permission prompts, all three modes,
 stopping, models without tools, reopening conversations, search, pin, rename,
 export, downloading models, your own instructions, dark mode and a phone-sized
 screen, backup and restore, loading the model when the app opens, the warning
-when a model does not fit on the graphics card, and a folder list that answers
-slowly.
+when a model does not fit on the graphics card, a folder list that answers
+slowly, the sandbox notice, the extra approval after web content, the Fully
+free confirmation, the network activity list, and stopping OpenKatzeAI with its
+button.
 
 ## Project principles
 
@@ -562,6 +628,36 @@ known limitations and the security and privacy risks are described in
 [ROADMAP.md](ROADMAP.md).
 
 ## Changelog
+
+### December 2026 – Security round
+
+- **Sign-in for you only.** The icon opens a private link that signs in your
+  browser (an `HttpOnly`, `SameSite=Strict` cookie plus the token in every
+  request). Other users of the computer get a page that says to use the icon.
+  The secret survives restarts, so "Invalid token" after a restart is gone.
+- **Private files.** Conversations, memory, the secret, logs and the SearXNG
+  settings are readable only by you; older files are fixed at start.
+- **Sandbox for commands** in *Ask first* and *Autonomous* (bubblewrap): only
+  the chosen folder is writable, home is hidden, the system is read-only, no
+  internet unless you allow it in Settings. *Fully free* has no sandbox, now
+  asks for confirmation, and explains the risk.
+- **Protection against hidden instructions in web pages.** Web content is
+  marked as untrusted, the model is told to never follow orders from tool
+  output, and after web content *Autonomous* asks before writing, commands and
+  memories (*Ask first* also asks before memories).
+- **Network activity** in Settings: every outgoing connection, with time,
+  reason and destination, stored privately; can be cleared.
+- **Stop OpenKatzeAI** button in the sidebar: saves, frees the graphics card,
+  stops commands, SearXNG and the server.
+- **Strict Content-Security-Policy** (`script-src 'self'`, plus
+  `base-uri`/`form-action` `'none'`, `nosniff`, `no-referrer`): the JavaScript
+  and CSS moved to `web/app.js` and `web/style.css`.
+- **Quieter, pinned SearXNG.** The tracker-URL plugin, which downloaded rules
+  from `cdn.jsdelivr.net` and `clearurls.xyz` at every start, is off (also in
+  existing installations), and SearXNG is fixed to a tested version.
+- Measured whether a faster language than Python would help: the server adds
+  about 0.5 ms before the first word and forwards 5,000 chunks in 7 ms. All
+  the time goes to the model on the graphics card, so Python stays.
 
 ### December 2026 – OpenKatzeAI
 

@@ -24,8 +24,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Tools for reading PDF files
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: System tools (PDF reading, command sandbox)
+        # bubblewrap for the command sandbox; Ubuntu 24.04 blocks unprivileged sandboxes unless this is switched off
+        run: |
+          sudo apt-get update && sudo apt-get install -y poppler-utils bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Server unit tests
         run: python -m unittest discover -s tests -v

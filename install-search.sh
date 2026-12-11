@@ -12,6 +12,9 @@ cd "$(dirname "$0")"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/openkatzeai/searxng"
 PORT="${OPENKATZEAI_SEARXNG_PORT:-8888}"
 REPO="https://github.com/searxng/searxng"
+# The SearXNG version tested with OpenKatzeAI (6 Dec 2026). A fixed version means an update can never
+# bring in untested changes. Set OPENKATZEAI_SEARXNG_VERSION=master to get the newest one anyway.
+VERSION="${OPENKATZEAI_SEARXNG_VERSION:-41017942909eb759cf3f0ed820d7b8001582ef0a}"
 
 echo "=== Installing the local search engine (SearXNG) ==="
 
@@ -36,13 +39,14 @@ fi
 mkdir -p "$DATA"
 if [ -d "$DATA/src/.git" ]; then
   echo "[2/4] Updating SearXNG..."
-  git -C "$DATA/src" fetch -q --depth 1 origin
-  git -C "$DATA/src" reset -q --hard FETCH_HEAD
 else
   echo "[2/4] Downloading SearXNG..."
   rm -rf "$DATA/src"
-  git clone -q --depth 1 "$REPO" "$DATA/src"
+  git init -q "$DATA/src"
+  git -C "$DATA/src" remote add origin "$REPO"
 fi
+git -C "$DATA/src" fetch -q --depth 1 origin "$VERSION"
+git -C "$DATA/src" reset -q --hard FETCH_HEAD
 
 # 3. Python packages in a private environment (does not touch the rest of your system)
 echo "[3/4] Installing SearXNG's Python packages (this can take a few minutes)..."
@@ -90,11 +94,23 @@ search:
   formats:
     - html
     - json
+# This plugin downloads its rules from cdn.jsdelivr.net and clearurls.xyz at every start.
+# Off, so SearXNG only contacts the search engines you search with.
+plugins:
+  searx.plugins.tracker_url_remover.SXNGPlugin:
+    active: false
 EOF
-  chmod 600 "$DATA/settings.yml"
 else
   echo "[4/4] Keeping your existing settings ($DATA/settings.yml)."
+  # Settings written by an older OpenKatzeAI: switch off the plugin that contacts third parties.
+  if grep -q '^  instance_name: "OpenKatzeAI search"' "$DATA/settings.yml" && ! grep -q "tracker_url_remover" "$DATA/settings.yml"; then
+    printf '%s\n' "# This plugin downloads its rules from cdn.jsdelivr.net and clearurls.xyz at every start." \
+      "# Off, so SearXNG only contacts the search engines you search with." \
+      "plugins:" "  searx.plugins.tracker_url_remover.SXNGPlugin:" "    active: false" >>"$DATA/settings.yml"
+    echo "      Switched off a plugin that contacted cdn.jsdelivr.net and clearurls.xyz."
+  fi
 fi
+chmod 600 "$DATA/settings.yml"
 
 # Quick test: start it, ask for one page, stop it again.
 echo ""

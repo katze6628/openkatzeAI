@@ -48,10 +48,18 @@ stop() {
 
 open_browser() {
   [ -n "$OPENKATZEAI_NO_BROWSER" ] && return
-  xdg-open "$URL" >/dev/null 2>&1 || say "OpenKatzeAI is running. Open $URL in your browser."
+  # The private link signs you in (only you can read the file it comes from).
+  link="$(cat "$STATE/launch-url" 2>/dev/null)"
+  link="${link:-$URL}"
+  xdg-open "$link" >/dev/null 2>&1 || say "OpenKatzeAI is running. Open this private link in your browser: $link"
 }
 
 REPO_URL="${OPENKATZEAI_REPO:-https://github.com/katze6628/openkatzeAI.git}"
+# Same list as Settings > Network activity in the app.
+netlog() {
+  mkdir -p "$STATE" && chmod 700 "$STATE"
+  (umask 077; printf '{"time": "%s", "what": "%s", "to": "%s"}\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" "$2" >>"$STATE/network.log")
+}
 BRANCH="main"
 
 # Downloads the newest version. Conversations, memory and settings are not touched:
@@ -72,6 +80,7 @@ update() {
     fi
     before="$(git rev-parse HEAD)"
     echo "Downloading the newest version..."
+    netlog "Update check for OpenKatzeAI" "$REPO_URL"
     git fetch -q origin "$BRANCH" || { say "Downloading failed. Is there an internet connection?"; exit 1; }
     if ! git merge -q --ff-only "origin/$BRANCH"; then
       echo "Your copy has commits of its own, so it cannot be updated automatically."
@@ -85,6 +94,7 @@ update() {
     backup="$STATE/backup-before-update-$(date +%Y%m%d-%H%M%S).tar.gz"
     tar -czf "$backup" -C "$DIR" . && echo "A copy of the old folder is saved in: $backup"
     tmp="$(mktemp -d)"
+    netlog "Download of OpenKatzeAI (update)" "$REPO_URL"
     git clone -q --branch "$BRANCH" "$REPO_URL" "$tmp/repo" || { rm -rf "$tmp"; say "Downloading failed. Is there an internet connection?"; exit 1; }
     mv "$tmp/repo/.git" "$DIR/.git"
     rm -rf "$tmp"

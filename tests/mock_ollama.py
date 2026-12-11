@@ -119,7 +119,8 @@ class H(BaseHTTPRequestHandler):
                                         ("write file", "write_file", {"path": "hello.txt", "content": "hello from the model\n"}),
                                         ("edit file", "edit_file", {"path": "hello.txt", "old_text": "hello", "new_text": "goodbye"}),
                                         ("run slow", "run_command", {"command": "sleep 20; echo late"}),
-                                        ("delete it", "run_command", {"command": "rm hello.txt"})):
+                                        ("delete it", "run_command", {"command": "rm hello.txt"}),
+                                        ("read the web", "fetch_url", {"url": "http://127.0.0.1:9/"})):
                     if key in last_user.lower():
                         return self._stream([{"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": tool, "arguments": args}}]}}, done])
             if after_tool:
