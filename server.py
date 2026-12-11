@@ -571,6 +571,17 @@ def stop_commands():
 
 SANDBOX_HINT = ("Commands run in a sandbox, and the sandbox program (bubblewrap) is missing. "
                 "Install it with:  sudo apt install bubblewrap   (or switch to the Fully free mode, which has no sandbox).")
+SANDBOX_BLOCKED = ("Commands run in a sandbox, but this computer does not allow bubblewrap to make one (unprivileged "
+                   "user namespaces are switched off, as on Ubuntu 24.04 and newer). Run ./start.sh --check for the "
+                   "command that allows it, or switch to the Fully free mode, which has no sandbox.")
+_sandbox_ok = {"when": 0, "ok": False}
+
+
+def sandbox_allowed():
+    """sandbox_works(), remembered for a minute (it starts a tiny sandbox to find out)."""
+    if time.time() - _sandbox_ok["when"] > 60:
+        _sandbox_ok.update(when=time.time(), ok=sandbox_works())
+    return _sandbox_ok["ok"]
 
 
 def sandbox_command(base, cmd, network=False):
@@ -612,7 +623,12 @@ def tool_run_command(base, args):
     cmd = args.get("command")
     if not cmd:
         raise ToolError("No command given.")
-    argv = sandbox_command(base, cmd, bool(args.get("_network"))) if args.get("_sandbox", True) else ["bash", "-lc", cmd]
+    if args.get("_sandbox", True):
+        argv = sandbox_command(base, cmd, bool(args.get("_network")))     # raises SANDBOX_HINT without bubblewrap
+        if not sandbox_allowed():
+            raise ToolError(SANDBOX_BLOCKED)
+    else:
+        argv = ["bash", "-lc", cmd]
     try:
         p = subprocess.Popen(argv, cwd=base, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

@@ -19,6 +19,11 @@ Security, privacy and free software.
   - Some broken requests (valid JSON that is not an object, or too large)
     dropped the connection instead of answering. Every request now goes
     through one safety net that answers with a clear error.
+- **A clear message when the computer blocks the sandbox.** If bubblewrap is
+  installed but not allowed to make a sandbox (as on Ubuntu 24.04 and newer, or
+  in some containers), commands now explain that and point to
+  `./start.sh --check`, instead of showing bubblewrap's own error. Found by the
+  new Debian 13 test run.
 - **Hidden text on web pages is left out** before the model reads a page:
   elements hidden from visitors (`display:none`, `hidden`, `aria-hidden`,
   zero font size, zero opacity, templates) and invisible characters
