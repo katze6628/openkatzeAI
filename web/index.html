@@ -1888,15 +1888,16 @@ $("#restoreFile").onchange = async e => {
 /* =========================================================================
    Folder picker
    ========================================================================= */
-let folderNow = "", browseSeq = 0, browsing = Promise.resolve(null);
-function browse(path){ browsing = loadFolder(path); return browsing; }
+let folderNow = "", browseSeq = 0, browsing = Promise.resolve(null), pathTyped = false;
+function browse(path){ pathTyped = false; browsing = loadFolder(path); return browsing; }
 async function loadFolder(path){
   const seq = ++browseSeq;
   try{
     const d = await (await api("/app/browse?path=" + encodeURIComponent(path || ""))).json();
     if(seq !== browseSeq) return null;     // a newer request was made meanwhile: ignore this older answer
     if(path && !d.found) toast(`The folder "${path}" does not exist. Showing your home folder instead.`);
-    folderNow = d.path; $("#folderPath").value = d.path;
+    folderNow = d.path;
+    if(!pathTyped) $("#folderPath").value = d.path;   // never overwrite what you are typing
     $("#folderUp").disabled = !d.parent; $("#folderUp").dataset.path = d.parent || "";
     $("#folderHome").dataset.path = d.home;
     const l = $("#folderList"); l.innerHTML = "";
@@ -1915,6 +1916,7 @@ $("#folderUp").onclick = e => browse(e.currentTarget.dataset.path);
 $("#folderHome").onclick = e => browse(e.currentTarget.dataset.path);
 $("#folderGo").onclick = () => browse($("#folderPath").value);
 $("#folderPath").onkeydown = e => { if(e.key === "Enter") browse($("#folderPath").value); };
+$("#folderPath").oninput = () => { pathTyped = true; };
 $("#folderPick").onclick = async () => {
   // Use what is typed in the path field, after the folder list has finished loading.
   const typed = $("#folderPath").value.trim();

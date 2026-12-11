@@ -7,7 +7,7 @@ Run from the project folder:   python3 tests/e2e_test.py
 It prints PASS/FAIL per check and leaves screenshots in /tmp/okai_test/shots.
 Set CHROME=/path/to/chrome to use an installed Chrome/Chromium instead.
 """
-import json, os, shutil, subprocess, sys, time, urllib.request
+import json, os, re, shutil, subprocess, sys, time, urllib.request
 from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +63,8 @@ try:
         browser = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"]) if chrome else p.chromium.launch()
         ctx = browser.new_context(viewport={"width": 1280, "height": 860}, accept_downloads=True)
         page = ctx.new_page()
+        if os.environ.get("THROTTLE"):     # simulate a slower computer, e.g. THROTTLE=6
+            ctx.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": float(os.environ["THROTTLE"])})
         errors = []
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -158,12 +160,25 @@ try:
         users = page.locator(".msg.user .bubble").all_inner_texts()
         check("edit replaces the conversation from there", users == ["Hello edited"], str(users))
 
-        # Folder + tools
+        # Folder + tools. The first folder list is answered slowly on purpose: typing while it loads
+        # must not be overwritten by it (this happened on GitHub's slower test computers).
+        page.evaluate("""() => {
+          const real = window.fetch; let first = true;
+          window.fetch = (url, opts) => {
+            if(first && String(url).includes("/app/browse")){
+              first = false; window.__slowBrowse = true;
+              return new Promise(r => setTimeout(r, 1000)).then(() => real(url, opts));
+            }
+            return real(url, opts);
+          };
+        }""")
         page.click("#folderBtn")
         page.fill("#folderPath", "/does/not/exist")
+        page.wait_for_timeout(1500)          # the slow first list arrives while the typed path is in the field
         page.click("#folderPick")
         page.wait_for_function("() => document.querySelector('#toast').textContent.includes('does not exist')", timeout=5000)
         check("a folder that does not exist is not chosen", page.is_visible("#folderDialog") and page.inner_text("#folderBtn") == "Folder")
+        check("the slow folder list really was slow (test works)", page.evaluate("() => window.__slowBrowse === true"))
         page.fill("#folderPath", WORK)
         page.click("#folderPick")          # immediately, without pressing Go and without waiting
         page.wait_for_selector("#folderDialog", state="hidden", timeout=5000)
