@@ -48,7 +48,8 @@ loaded from the internet.
 18. [Project principles](#project-principles)
 19. [Roadmap](#roadmap)
 20. [Changelog](#changelog)
-21. [License](#license)
+21. [Licences of everything it uses](#licences-of-everything-it-uses)
+22. [License](#license)
 
 ---
 
@@ -336,9 +337,12 @@ A few protections remain. They guard you against *other* programs, other users
 and websites, not against yourself:
 
 - the server only accepts connections from your own computer;
-- you sign in with the private link the icon opens (a cookie that scripts
-  cannot read, plus a secret token in every request). Other users of the same
-  computer and other websites open in your browser cannot use OpenKatzeAI;
+- you sign in with the private link the icon opens. The page trades the key in
+  that link for a secret, keeps it in its own browser storage (which other
+  websites and other ports cannot read) and sends it with every request. No
+  cookies are used, because browsers send cookies to every port of 127.0.0.1.
+  Other users of the same computer and other websites open in your browser
+  cannot use OpenKatzeAI;
 - conversations, memory, the secret and logs can only be read by you (file
   permissions `600`, folders `700`); files from older versions are fixed at
   start;
@@ -530,7 +534,7 @@ skip the model and search tests.
 
 ```
  Browser (web/index.html, app.js, style.css)
-     │  only talks to 127.0.0.1:3210, signed in with a cookie + secret token
+     │  only talks to 127.0.0.1:3210, with a secret token on every request
      ▼
  server.py  ──────────────►  Ollama (127.0.0.1:11434)  ──►  your graphics card
      │
@@ -597,7 +601,8 @@ The tests also run automatically on GitHub for every change (the green check or
 red cross next to each commit). The server unit tests include the sandbox (only the folder is writable, home is
 hidden, the system is read-only, no network, Stop kills it) when bubblewrap is
 installed. The browser test walks through 86 steps: security checks (sign-in
-link, cookie and token, private file permissions), moving old data,
+link, token, no cookies, a browser that is not signed in, private file
+permissions), moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
 tables and code, titles, regenerating and versions, regenerating with another
 model, editing, file actions with permission prompts, all three modes,
@@ -632,6 +637,24 @@ known limitations and the security and privacy risks are described in
 
 ## Changelog
 
+### December 2026 – Fixes and licence check
+
+- **Security fix: no more sign-in cookie.** Browsers send a cookie for
+  `127.0.0.1` to *every* port. So any other web server on this computer (for
+  example one started by another user) could have received it when you
+  opened it, and used OpenKatzeAI. Sign-in now works without cookies: the
+  private link ends in `#launch=<key>` (the part after `#` is never sent over
+  the network). The page trades that key for the secret (`POST /app/session`)
+  and keeps it in its own browser storage, which only this exact address and
+  port can read. A bookmark keeps working; a browser that is not signed in
+  sees "open it with its icon".
+- **Redirects are now listed in Network activity.** When a website sends the
+  model on to another address, that address is listed too.
+- Checked the code with ruff (Python), ESLint (JavaScript, run once from a
+  temporary folder; not a dependency) and shellcheck: no undefined names or
+  unreachable code. An unused import in a test was removed.
+- **Licence check.** See [Licences of everything it uses](#licences-of-everything-it-uses).
+
 ### December 2026 – Long files
 
 - **Cut-off actions no longer stop the answer.** When a model writes a file
@@ -650,8 +673,9 @@ known limitations and the security and privacy risks are described in
 ### December 2026 – Security round
 
 - **Sign-in for you only.** The icon opens a private link that signs in your
-  browser (an `HttpOnly`, `SameSite=Strict` cookie plus the token in every
-  request). Other users of the computer get a page that says to use the icon.
+  browser (first with a cookie; replaced by browser storage in the next
+  round, see above). Other users of the computer get a page that says to use
+  the icon.
   The secret survives restarts, so "Invalid token" after a restart is gone.
 - **Private files.** Conversations, memory, the secret, logs and the SearXNG
   settings are readable only by you; older files are fixed at start.
@@ -751,6 +775,40 @@ known limitations and the security and privacy risks are described in
 - Local chat through Ollama, file actions in an assigned folder, web search,
   memory, autonomous mode, automatic summarising, attachments and model
   management, with a Dutch interface.
+
+## Licences of everything it uses
+
+OpenKatzeAI itself is 100% free software (GPL-3.0). It contains no code copied
+from elsewhere, no libraries, no fonts and no images from others: the cat icon
+is drawn for this project. Everything it installs or uses:
+
+| Part | Licence | Free software? |
+|---|---|---|
+| OpenKatzeAI (`server.py`, `web/`, scripts) | GPL-3.0 | ✅ |
+| Python 3 | PSF License | ✅ |
+| Ollama | MIT | ✅ |
+| SearXNG (optional, own search engine) | AGPL-3.0 | ✅ |
+| SearXNG's Python packages | Various free licences (BSD, MIT, Apache, …) | ✅ |
+| bubblewrap (command sandbox) | LGPL-2.1-or-later | ✅ |
+| poppler-utils (`pdftotext`, PDF reading) | GPL | ✅ |
+| curl, git, pciutils, zstd | Free licences | ✅ |
+| Recommended models: Qwen3.8 27B, Gemma 4 (original and uncensored versions) | Apache-2.0 | ✅ open weights |
+| Playwright (only for running the tests) | Apache-2.0 | ✅ |
+| `firmware-amd-graphics` | Redistributable firmware, no source code | ❌ **not free** |
+
+**The one exception is the graphics firmware.** AMD graphics cards only work
+with a small firmware file from AMD that is loaded into the card. Its source
+code is not published, which is why Debian keeps it in `non-free-firmware`.
+Every Linux distribution needs it for these cards, and it runs on the graphics
+card, not as a program on your computer. OpenKatzeAI does not need it: without
+it, the model runs (slowly) on the processor. `install.sh` installs it only on
+computers with an AMD card.
+
+Models you download yourself through a Hugging Face link can have other
+licences (for example the *Qwen Community License*). Check the model's page.
+DuckDuckGo, Mojeek, Hugging Face and the Ollama library are web *services*
+that OpenKatzeAI can contact when you ask for it; no code of theirs runs on
+your computer.
 
 ## License
 

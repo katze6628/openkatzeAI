@@ -7,11 +7,18 @@ Run from the project folder:   python3 tests/e2e_test.py
 It prints PASS/FAIL per check and leaves screenshots in /tmp/okai_test/shots.
 Set CHROME=/path/to/chrome to use an installed Chrome/Chromium instead.
 """
-import json, os, re, shutil, subprocess, sys, time, urllib.request
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_server import DOCX, make_pdf  # noqa: E402  (test documents built in code)
+from test_server import DOCX, make_pdf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -51,9 +58,9 @@ URL = f"http://127.0.0.1:{PORT}/"
 LAUNCH = open(os.path.join(STATE, "openkatzeai", "launch-url")).read().strip()
 
 
-def raw(path, headers=None):
+def raw(path, headers=None, data=None):
     try:
-        r = urllib.request.urlopen(urllib.request.Request(URL + path, headers=headers or {}))
+        r = urllib.request.urlopen(urllib.request.Request(URL + path, headers=headers or {}, data=data))
         return r.status, r.read().decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="replace")
@@ -75,11 +82,16 @@ try:
           all(os.stat(os.path.join(STATE, "openkatzeai", n)).st_mode & 0o077 == 0 for n in ("secret", "launch-url")))
     check("state folder is private (0700)", os.stat(os.path.join(STATE, "openkatzeai")).st_mode & 0o077 == 0)
     code, body = raw("")
-    check("page without sign-in shows the 'open via icon' page", code == 401 and "start.sh" in body and secret not in body)
-    check("token alone (no cookie) is refused", raw("app/conversations", {"X-Token": secret})[0] == 403)
-    check("cookie alone (no token header) is refused", raw("app/conversations", {"Cookie": "openkatzeai=" + secret})[0] == 403)
-    check("cookie + token is accepted", raw("app/conversations", {"Cookie": "openkatzeai=" + secret, "X-Token": secret})[0] == 200)
-    check("wrong launch key is refused", raw("open?key=wrong")[0] == 403)
+    check("page holds no secret", code == 200 and secret not in body)
+    check("launch key is after '#' (never sent to a server)", "/#launch=" in LAUNCH)
+    check("no token is refused", raw("app/conversations")[0] == 403)
+    check("wrong token is refused", raw("app/conversations", {"X-Token": "x" * 43})[0] == 403)
+    check("right token is accepted", raw("app/conversations", {"X-Token": secret})[0] == 200)
+    code, body = raw("app/session", {"Content-Type": "application/json"}, b'{"key": "wrong"}')
+    check("wrong launch key gets no secret", code == 403 and secret not in body)
+    code, body = raw("app/session", {"Content-Type": "application/json"}, json.dumps({"key": LAUNCH.split("#launch=")[1]}).encode())
+    check("launch key is traded for the secret", code == 200 and json.loads(body).get("token") == secret)
+    check("no cookie is set (cookies are shared with every port)", "Set-Cookie" not in str(urllib.request.urlopen(URL).headers))
     code, body = raw("app.js")
     check("script file is public but holds no secret", code == 200 and secret not in body)
     check("old geheugen.md renamed to memory.md", os.path.exists(os.path.join(APP, "memory.md")) and not os.path.exists(os.path.join(APP, "geheugen.md")))
@@ -106,9 +118,14 @@ try:
           localStorage.removeItem('okai.settings');
         }""")
         page.goto(LAUNCH)
-        check("launch link signs in and goes to the app", page.url == URL, page.url)
-        check("session cookie is HttpOnly + SameSite=Strict",
-              any(c["name"] == "openkatzeai" and c["httpOnly"] and c["sameSite"] == "Strict" for c in ctx.cookies()))
+        page.wait_for_function("() => !!localStorage.getItem('okai.token')", timeout=5000)
+        check("launch link signs in and removes the key from the address", page.url == URL, page.url)
+        check("no cookies are used", ctx.cookies() == [])
+        other = browser.new_page()
+        other.goto(URL)
+        other.wait_for_selector("text=opens a private link", timeout=5000)
+        check("a browser that is not signed in sees 'open it with its icon'", "./start.sh" in other.inner_text("body"))
+        other.close()
         page.wait_for_selector("#chatList .chat")
         page.wait_for_timeout(600)
         check("old conversation migrated to disk", os.path.exists(os.path.join(APP, "conversations", "oldchat1.json")))
