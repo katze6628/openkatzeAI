@@ -3,6 +3,39 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.4.0 – 11 December 2026
+
+Security, privacy and free software.
+
+- **Security fixes found by the new attack tests:**
+  - The model could pass OpenKatzeAI's own internal settings in its actions:
+    a search engine address (`_searxng`) that the server would then contact,
+    even on your home network, which bypassed the block on local addresses.
+    The server now ignores every such setting that comes from the model.
+  - A request with an invalid `Content-Length` was read as empty, and saving
+    the memory then **emptied the memory**. Invalid, negative or incomplete
+    requests are now refused, and the memory is only saved when a memory text
+    is sent.
+  - Some broken requests (valid JSON that is not an object, or too large)
+    dropped the connection instead of answering. Every request now goes
+    through one safety net that answers with a clear error.
+- **Hidden text on web pages is left out** before the model reads a page:
+  elements hidden from visitors (`display:none`, `hidden`, `aria-hidden`,
+  zero font size, zero opacity, templates) and invisible characters
+  (zero-width, direction and "tag" characters). That is where instructions
+  for AI models are usually hidden. Search results are cleaned the same way.
+- **`--check` checks that Ollama, OpenKatzeAI and SearXNG can only be reached
+  from this computer**, and explains how to fix it if not (for example when
+  Ollama listens on `0.0.0.0`).
+- **Each model's licence** is shown in the model menu and the model list, and
+  models that are not open source are marked *⚠ not open source*.
+- **SECURITY.md**: how to report a security problem privately.
+- **Tests:**
+  - new attack tests (`tests/test_attacks.py`, 17 tests) against the real
+    server;
+  - a second test run on Debian 13;
+  - the GitHub Actions are pinned to exact commits.
+
 ## 1.3.0 – 11 December 2026
 
 More stability and a simpler settings window.

@@ -354,7 +354,7 @@ async function getInfo(name){
     for(const [k, v] of Object.entries(j.model_info || {})) if(k.endsWith(".context_length") && typeof v === "number") ctx = v;
     const d = j.details || {};
     modelInfo[name] = {caps: Array.isArray(j.capabilities) ? j.capabilities : null, ctx, params: d.parameter_size || "", quant: d.quantization_level || "",
-                       kvPerToken: kvBytesPerToken(j.model_info || {})};
+                       kvPerToken: kvBytesPerToken(j.model_info || {}), licence: modelLicence(j)};
     modelInfo[name].auto = await autoCtx(name, modelInfo[name]);
   }catch{
     return {caps: null, ctx: 0, params: "", quant: ""};   // not cached: try again later
@@ -485,9 +485,36 @@ function drawModelButton(){
     : share >= 100 ? "Loaded and ready, completely on the graphics card"
     : `Loaded, but only ${share}% fits on the graphics card; the rest runs on the processor (slow)`;
 }
+/* The model's licence, from its file (general.license) or the licence text Ollama gives. free: true = an open
+   licence (OSI / Open Definition), false = a licence with use restrictions, null = unknown. */
+const FREE_LICENCES = {"apache-2.0": "Apache-2.0", "mit": "MIT", "bsd-2-clause": "BSD-2-Clause", "bsd-3-clause": "BSD-3-Clause",
+  "gpl-2.0": "GPL-2.0", "gpl-3.0": "GPL-3.0", "lgpl-3.0": "LGPL-3.0", "agpl-3.0": "AGPL-3.0", "mpl-2.0": "MPL-2.0",
+  "cc0-1.0": "CC0-1.0", "cc-by-4.0": "CC-BY-4.0", "cc-by-sa-4.0": "CC-BY-SA-4.0", "unlicense": "Unlicense", "isc": "ISC"};
+const RESTRICTED = [[/gemma terms of use|^gemma$/i, "Gemma Terms of Use"], [/llama[\s\S]{0,40}(community )?licen[cs]e|^llama/i, "Llama Community License"],
+  [/tongyi qianwen|qwen (community |research )?licen[cs]e|^qwen/i, "Qwen licence"], [/non-?commercial|cc-by-nc/i, "non-commercial (CC BY-NC)"],
+  [/openrail|responsible ai licen[cs]e/i, "OpenRAIL (use restrictions)"], [/deepseek licen[cs]e|^deepseek/i, "DeepSeek licence"],
+  [/mistral (ai )?research licen[cs]e|^mrl/i, "Mistral Research Licence"]];
+function modelLicence(show){
+  const mi = show.model_info || {};
+  const id = String(mi["general.license"] || "").trim().toLowerCase();
+  const text = Array.isArray(show.license) ? show.license.join("\n") : String(show.license || "");
+  if(FREE_LICENCES[id]) return {name: FREE_LICENCES[id], free: true};
+  for(const [re, name] of RESTRICTED) if(re.test(id)) return {name, free: false};
+  if(/apache license[\s,]+version 2\.0/i.test(text)) return {name: "Apache-2.0", free: true};
+  if(/\bMIT License\b|permission is hereby granted, free of charge/i.test(text)) return {name: "MIT", free: true};
+  if(/GNU (AFFERO |LESSER )?GENERAL PUBLIC LICENSE/i.test(text)) return {name: "GPL family", free: true};
+  for(const [re, name] of RESTRICTED) if(re.test(text)) return {name, free: false};
+  return {name: id || "", free: null};
+}
+function licenceLabel(l){
+  if(!l) return "";
+  if(l.free === true) return l.name;
+  if(l.free === false) return "⚠ not open source: " + l.name;
+  return l.name ? l.name + " (check the licence)" : "licence unknown: check the model page";
+}
 function modelLine(m){
   const i = modelInfo[m.name] || {};
-  const bits = [i.params, i.quant, gb(m.size), i.ctx ? ctxLabel(i.ctx) + " context" : ""].filter(Boolean);
+  const bits = [i.params, i.quant, gb(m.size), i.ctx ? ctxLabel(i.ctx) + " context" : "", licenceLabel(i.licence)].filter(Boolean);
   const caps = [];
   if(can(m.name, "tools")) caps.push("tools");
   if(can(m.name, "thinking")) caps.push("thinking");

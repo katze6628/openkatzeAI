@@ -175,6 +175,17 @@ try:
         page.wait_for_selector("#popup .item")
         txt = page.inner_text("#popup")
         check("model menu lists all models with details", "Huihui-Qwen3.8-27B-abliterated:Q4_K_M" in txt and "27.8B" in txt and "thinking" in txt and "tiny:1b" in txt, txt[:200])
+        check("model licences are shown, with a warning for a non-free one",
+              txt.count("Apache-2.0") == 2 and "not open source: Llama Community License" in txt, txt[:400])
+        lic = page.evaluate("""() => [
+          modelLicence({model_info: {"general.license": "MIT"}}),
+          modelLicence({model_info: {"general.license": "cc-by-nc-4.0"}}),
+          modelLicence({license: "Gemma Terms of Use\\nLast modified: 2024"}),
+          modelLicence({license: "Tongyi Qianwen LICENSE AGREEMENT"}),
+          modelLicence({model_info: {"general.license": "other"}}),
+          modelLicence({})].map(l => [l.name, l.free])""")
+        check("licences are recognised (free, restricted, unknown)", lic == [["MIT", True], ["non-commercial (CC BY-NC)", False],
+              ["Gemma Terms of Use", False], ["Qwen licence", False], ["other", None], ["", None]], str(lic))
         page.screenshot(path=f"{SHOTS}/02_model_menu.png")
         page.click("#popup .item:has-text('Huihui-Qwen3.8')")
         page.wait_for_function("() => document.querySelector('#modelBtn .dot').classList.contains('on')", timeout=5000)
