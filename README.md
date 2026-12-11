@@ -1,3 +1,5 @@
+<p align="center"><img src="web/icon.svg" width="120" alt="The OpenKatzeAI cat"></p>
+
 # OpenKatzeAI
 
 **A private, offline AI chat that runs entirely on your own Linux computer.**
@@ -340,7 +342,8 @@ The first version of this project had a Dutch interface and was called
 |---|---|
 | `server.py` | The web server, written with only the Python standard library. It serves the page, forwards model requests to Ollama, carries out the model's actions, searches the web and stores conversations. |
 | `web/index.html` | The complete interface in one file: HTML, CSS and JavaScript, including its own Markdown renderer and syntax highlighter. No libraries. |
-| `web/icon.svg` | The icon (black and white, adapts to dark mode). |
+| `web/icon.svg` | The OpenKatzeAI cat: black in light mode, white in dark mode. Used in the browser tab, the app and this README. |
+| `web/icon-app.svg` | The cat in white on a black square, for the applications menu, the desktop and notifications (visible on any background). |
 | `install.sh` | One-time installation. |
 | `start.sh` | Starts Ollama if needed, then the server in the background, and opens the browser. Also stops and restarts it. |
 | `tests/` | Automated tests (see below). |
@@ -409,7 +412,8 @@ screen.
   messages, your own instructions, reply-language setting, keyboard shortcuts.
 - **Answers on screen**: own Markdown renderer with tables, quotes and nested
   lists, and own black-and-white syntax highlighting.
-- **Design**: plain black and white, no emoji or decorative icons.
+- **Design**: plain black and white, no emoji or decorative icons, and an own
+  cat mascot (a simple silhouette drawn for this project).
 - **Files**: new `edit_file` and `search_files` actions; Stop really ends
   running commands; three autonomy modes including *Fully free*.
 - **Storage**: conversations stored as files on disk instead of in the browser;

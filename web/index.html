@@ -131,6 +131,7 @@ details.think div{white-space:pre-wrap;border-left:3px solid var(--border);paddi
 .divider div{white-space:pre-wrap;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 14px;margin-top:8px}
 
 #welcome{text-align:center;padding-top:12vh}
+#welcome img{width:96px;height:96px;display:block;margin:0 auto 10px}
 #welcome h1{font-size:28px;margin:0 0 6px}
 #welcome p{color:var(--muted);margin:0}
 
@@ -969,7 +970,7 @@ function drawAll(){ drawList(); drawChips(); drawModelButton(); drawMessages(); 
 function drawMessages(){
   const col = $("#column");
   if(!current || !current.messages.length){
-    col.innerHTML = `<div id="welcome"><h1>What can I help with?</h1>
+    col.innerHTML = `<div id="welcome"><img src="icon.svg" alt=""><h1>What can I help with?</h1>
       <p>Everything stays on your own computer.</p></div>`;
     return;
   }

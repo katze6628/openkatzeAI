@@ -113,7 +113,7 @@ Type=Application
 Name=OpenKatzeAI
 Comment=Private, offline AI chat on your own computer
 Exec=bash \"$DIR/start.sh\"
-Icon=$DIR/web/icon.svg
+Icon=$DIR/web/icon-app.svg
 Terminal=false
 Categories=Utility;"
 mkdir -p "$HOME/.local/share/applications"

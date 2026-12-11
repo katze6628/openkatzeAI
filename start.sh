@@ -18,7 +18,7 @@ mkdir -p "$STATE"
 say() {
   echo "$1"
   if [ ! -t 1 ] && command -v notify-send >/dev/null 2>&1; then
-    notify-send -i "$DIR/web/icon.svg" "OpenKatzeAI" "$1" 2>/dev/null || true
+    notify-send -i "$DIR/web/icon-app.svg" "OpenKatzeAI" "$1" 2>/dev/null || true
   fi
 }
 
