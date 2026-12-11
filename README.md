@@ -153,10 +153,25 @@ From a terminal in the project folder:
 | `./start.sh --update` | Install the newest release from GitHub and restart (see [Updating](#updating)) |
 | `./start.sh --rollback` | Go back to the version you had before the last update |
 | `./start.sh --version` | Show which version you have |
+| `./start.sh --autostart on` / `off` | Start OpenKatzeAI in the background when you log in (also in Settings → Program) |
 | `./uninstall.sh` | Remove OpenKatzeAI (see [Uninstalling](#uninstalling)) |
 
 OpenKatzeAI uses almost no memory while you are not chatting, so you can leave
-it running. Its log is kept in `~/.local/state/openkatzeai/server.log`.
+it running.
+
+**It restarts itself after a crash.** Where systemd is available (Debian and
+most other distributions), `start.sh` runs OpenKatzeAI as a systemd *user*
+service (`~/.config/systemd/user/openkatzeai.service`, written by `start.sh`
+itself). If OpenKatzeAI ever crashes, it is started again within a few
+seconds. *Stop OpenKatzeAI* in the app or `./start.sh --stop` stop it for real.
+Its messages are in the system journal:
+
+```bash
+journalctl --user -u openkatzeai
+```
+
+Without systemd it runs as a plain background process, with its messages in
+`~/.local/state/openkatzeai/server.log` (kept below 5 MB).
 
 Want a different port? Use `OPENKATZEAI_PORT=4000 ./start.sh`.
 
@@ -219,8 +234,17 @@ the top, and the chat itself.
 
 **Settings and models** (bottom left)
 
-- Installed models (use or delete), recommended models with a download
-  button, and a field to download any other model.
+At the top is what you use every day: the installed models, the reply
+language, the conversation memory and your instructions. Everything else is
+folded into parts you open with one click: *Download more models*, *The
+model's memory*, *Privacy and internet* (offline mode, web search, commands,
+network activity), *Your data and backups*, and *Program* (start at login,
+version). When no model is installed yet, *Download more models* opens by
+itself.
+
+- Installed models (use or delete); under *Download more models*, the
+  recommended models with a download button and a field to download any other
+  model.
 - **Reply language**: the same as your message, or always English, Dutch,
   German, French or Spanish.
 - **Conversation memory**: *Automatic* (the default) or 8K to 64K. Automatic
@@ -409,7 +433,8 @@ Everything is stored as ordinary files that you can open, copy and back up:
 | Models | Ollama's own folder (`/usr/share/ollama/.ollama/models` for the system service) |
 | Settings | `~/.local/state/openkatzeai/settings.json` (the same in every browser; the browser keeps a copy) |
 | Your own search engine | `~/.local/share/openkatzeai/searxng/` (program and `settings.yml`) |
-| Logs | `~/.local/state/openkatzeai/` (`server.log`, `searxng.log`) |
+| Logs | `journalctl --user -u openkatzeai` (with systemd), otherwise `~/.local/state/openkatzeai/server.log`; SearXNG: `searxng.log` there (both kept below 5 MB) |
+| The service file (start at login, restart after a crash) | `~/.config/systemd/user/openkatzeai.service` |
 | Network activity | `~/.local/state/openkatzeai/network.log` (one line per connection) |
 | Sign-in secret | `~/.local/state/openkatzeai/secret` and `launch-url` (delete `secret` to sign out every browser) |
 | Automatic daily backups (last 7) | `~/.local/state/openkatzeai/backups/auto-<date>.json.gz` |
@@ -602,7 +627,7 @@ that the automatic tests cannot see, because those use a fake Ollama.
 | Web search does not work | Run `./start.sh --check`: it tests your own search engine. Not installed? Run `bash install-search.sh`. |
 | A new model behaves strangely with files or the web | Run `./start.sh --check --full --model <name>`: it gives the model a few real tasks and says which one goes wrong. |
 | The browser asks "Leave page?" | An answer is still being written, or something was not saved yet. Wait a moment, or stay on the page. |
-| "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look in `~/.local/state/openkatzeai/server.log`. |
+| "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look at its messages: `journalctl --user -u openkatzeai` (or `~/.local/state/openkatzeai/server.log` without systemd). |
 | The page says "open it with its icon" | Your browser is not signed in yet (or you use another browser). Open OpenKatzeAI with its icon or `./start.sh` once. |
 | "the sandbox program (bubblewrap) is missing" | Install it with `sudo apt install bubblewrap` (`install.sh` does this too). |
 | "bubblewrap is installed, but this computer does not allow it" | Ubuntu 24.04 and newer block sandboxes for normal users. `./start.sh --check` shows the command that allows it. Debian allows it by default. |
@@ -660,6 +685,7 @@ The server's endpoints, for the curious:
 | `GET /app/version` | The version and its notes from CHANGELOG.md |
 | `GET /app/gpu` | Total and used video memory (for the automatic conversation memory) |
 | `GET /app/backups` · `POST /app/backups/now` · `POST /app/backups/restore` | List, make or restore automatic backups |
+| `GET/POST /app/autostart` | Whether OpenKatzeAI starts at login, and switching it |
 | `GET/POST /app/settings` | Read or save the settings (on disk, so the same in every browser) |
 | `POST /app/delete-all-conversations` | Delete every conversation (optionally also from the automatic backups) |
 | `POST /app/delete-all-data` | Delete conversations, memory, backups, network list and settings |
@@ -684,6 +710,11 @@ python3 tests/e2e_test.py
 THROTTLE=6 python3 tests/e2e_test.py
 ```
 
+On GitHub, `tests/systemd_test.sh` also runs OpenKatzeAI as a real systemd
+user service: start, automatic restart after `kill -9`, *Stop OpenKatzeAI*
+staying stopped, start at login from the app and from `start.sh`, the journal,
+stop and restart.
+
 `python3 -m unittest discover -s tests` also runs `tests/test_check.py` (the
 real `--check --full` against the fake Ollama), `tests/test_uninstall.py`
 (the real `uninstall.sh` in a temporary home folder: saying no changes
@@ -700,7 +731,7 @@ red cross next to each commit). The server unit tests include the sandbox (only 
 hidden, the system is read-only, no network, Stop kills it) when bubblewrap is
 installed, the automatic backups (private, once a day, the newest 7, restore)
 and the previous version of a damaged conversation. The browser test walks
-through 119 steps (including sources under answers, Continue, offline mode
+through 119 steps (including the folded settings, sources under answers, Continue, offline mode
 enforced by the server, the same settings in a second browser, deleting all
 conversations, and deleting all data): security checks (sign-in
 link, token, no cookies, a browser that is not signed in, private file

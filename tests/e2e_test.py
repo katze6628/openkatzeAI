@@ -67,6 +67,13 @@ URL = f"http://127.0.0.1:{PORT}/"
 LAUNCH = open(os.path.join(STATE, "openkatzeai", "launch-url")).read().strip()
 
 
+def open_settings(page):
+    """Opens Settings with every folded part open, so the test can reach all controls."""
+    page.click("#settingsBtn")
+    page.wait_for_selector("#settingsDialog[open]")
+    page.evaluate("() => document.querySelectorAll('#settingsDialog details.section').forEach(d => d.open = true)")
+
+
 def raw(path, headers=None, data=None):
     try:
         r = urllib.request.urlopen(urllib.request.Request(URL + path, headers=headers or {}, data=data))
@@ -386,6 +393,12 @@ try:
 
         # Offline mode: enforced by the server
         page.click("#settingsBtn")
+        page.wait_for_selector("#settingsDialog[open]")
+        check("settings show the everyday options; the rest is folded",
+              page.is_visible("#optLang") and page.is_visible("#optInstructions") and not page.is_visible("#optOffline")
+              and not page.is_visible("#deleteChatsBtn") and page.evaluate("() => [...document.querySelectorAll('details.section')].every(d => !d.open)"))
+        page.screenshot(path=f"{SHOTS}/07b_settings_folded.png")
+        page.evaluate("() => document.querySelectorAll('#settingsDialog details.section').forEach(d => d.open = true)")
         page.check("#optOffline")
         page.wait_for_timeout(500)
         saved = json.load(open(os.path.join(STATE, "openkatzeai", "settings.json")))
@@ -468,7 +481,7 @@ try:
         page.screenshot(path=f"{SHOTS}/07_sidebar.png")
 
         # Settings: catalog + download
-        page.click("#settingsBtn")
+        open_settings(page)
         page.wait_for_selector("#catalog .item")
         check("catalog lists recommended models", page.locator("#catalog .item").count() == 7)
         check("installed default shows Installed", "Installed" in page.inner_text("#catalog .item >> nth=0"))
@@ -490,14 +503,14 @@ try:
         row.hover(); row.locator("button").click()
         page.click("#popup .item:has-text('Delete')")
         page.wait_for_function("() => ![...document.querySelectorAll('#chatList .chat')].some(c => c.textContent.includes('Renamed chat'))")
-        page.click("#settingsBtn")
+        open_settings(page)
         page.once("dialog", lambda d: d.dismiss())          # do not restore settings
         page.set_input_files("#restoreFile", backup_path)
         page.wait_for_function("() => document.querySelector('#backupStatus').textContent.startsWith('Restored')", timeout=10000)
         check("restore brings a deleted conversation back", "1 added" in page.inner_text("#backupStatus"), page.inner_text("#backupStatus"))
         page.keyboard.press("Escape")
         page.wait_for_selector("#chatList .chat:has-text('Renamed chat')", timeout=5000)
-        page.click("#settingsBtn")
+        open_settings(page)
         page.fill("#optInstructions", "Always call me Katze.")
         page.wait_for_timeout(600)
         page.screenshot(path=f"{SHOTS}/08_settings.png", full_page=True)
@@ -522,7 +535,7 @@ try:
         check("no JavaScript errors in the console", not errors, "; ".join(errors)[:400])
 
         # Settings > Backup: automatic backups can be made and restored
-        page.click("#settingsBtn")
+        open_settings(page)
         check("settings show the version", version in page.inner_text("#appVersion"))
         bdir = os.path.join(STATE, "openkatzeai", "backups")
         before = len(os.listdir(bdir)) if os.path.isdir(bdir) else 0      # one may already exist (made at start)
@@ -551,7 +564,7 @@ try:
         page.keyboard.press("Escape")
 
         # Delete all conversations at once
-        page.click("#settingsBtn")
+        open_settings(page)
         n_before = page.evaluate("() => chatIndex.length")
         page.click("#deleteChatsBtn")
         check("first click only asks to confirm, with the number", f"delete {n_before} conversation" in page.inner_text("#deleteChatsBtn"))
@@ -569,7 +582,7 @@ try:
         page.fill("#input", "Hello there")
         page.keyboard.press("Enter")
         page.wait_for_selector(".turnbar", timeout=10000)
-        page.click("#settingsBtn")
+        open_settings(page)
         page.click("#wipeBtn")
         check("delete everything needs 'delete' typed", page.is_disabled("#wipeYes"))
         page.fill("#wipeConfirm", "delete")

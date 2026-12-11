@@ -508,7 +508,7 @@ function openModelMenu(anchor, onPick, title){
       });
     }
     items.push("sep");
-    items.push({html: "<b>Download and manage models…</b>", onClick: openSettings});
+    items.push({html: "<b>Download and manage models…</b>", onClick: () => openSettings("secDownload")});
     showMenu(anchor, items, true);
   };
   fill();
@@ -1043,7 +1043,7 @@ async function send(){
   const box = $("#input"), text = box.value.trim();
   if(!text && !pending.length) return;
   const model = settings.model;
-  if(!model){ toast("Download or choose a model first."); openSettings(); return; }
+  if(!model){ toast("Download or choose a model first."); openSettings(models.length ? "" : "secDownload"); return; }
   if(!current) newChat(false);
   if(editing !== null){
     truncateTo(editing);
@@ -1101,7 +1101,7 @@ async function regenerate(model){
   const u = lastUserIndex();
   if(u < 0) return;
   model = model || settings.model;
-  if(!model){ openSettings(); return; }
+  if(!model){ openSettings(models.length ? "" : "secDownload"); return; }
   if(model !== settings.model) await selectModel(model);
   const um = current.messages[u];
   const tail = snapshotTurn(u);
@@ -1549,8 +1549,10 @@ async function exportChat(id){
 /* =========================================================================
    Settings and models dialog
    ========================================================================= */
-async function openSettings(){
+// section: open one of the folded parts, for example "secDownload" when there is no model yet
+async function openSettings(section){
   closeMenu();
+  if(typeof section === "string" && section) $("#" + section).open = true;
   $("#optLang").value = settings.lang;
   $("#optCtx").value = String(settings.ctx);
   if(settings.model) await getInfo(settings.model);
@@ -1977,7 +1979,7 @@ document.addEventListener("keydown", e => {
   await loadModels();
   await refreshLoaded();
   showWhatIsNew();
-  if(!models.length && !status.text().startsWith("Error:")) openSettings();
+  if(!models.length && !status.text().startsWith("Error:")) openSettings("secDownload");
   else warmUp();     // so the first answer does not have to wait for loading
   $("#input").focus();
 })();
