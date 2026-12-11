@@ -1143,10 +1143,18 @@ def self_check(quick=False):
         report("warn", "NVIDIA card found, but the NVIDIA driver (nvidia-smi) is missing.", "Install the NVIDIA driver for your distribution.")
 
     # --- disk space for models
-    folder = next((f for f in (os.environ.get("OLLAMA_MODELS"), "/usr/share/ollama/.ollama/models",
-                               os.path.join(HOME, ".ollama", "models")) if f and os.path.isdir(f)), None)
-    if folder:
-        free = shutil.disk_usage(folder).free
+    # The system service keeps models in /usr/share/ollama, which normal users may not read. The free space is
+    # the same for the nearest folder above it that can be read, because it is on the same disk.
+    folder = (os.environ.get("OLLAMA_MODELS") or
+              ("/usr/share/ollama/.ollama/models" if os.path.exists("/usr/share/ollama") else os.path.join(HOME, ".ollama", "models")))
+    free = None
+    while folder and free is None:
+        try:
+            free = shutil.disk_usage(folder).free
+        except OSError:
+            parent = os.path.dirname(folder)
+            folder = parent if parent != folder else None
+    if free is not None:
         report("ok" if free > 20e9 else "warn", f"Free disk space for models: {human_size(free)}",
                "" if free > 20e9 else "Less than 20 GB free: there may not be room for another model.")
 
@@ -1170,7 +1178,11 @@ def self_check(quick=False):
             t0 = time.time()
             r = _ollama("/api/generate", body, timeout=600)
             tps = r.get("eval_count", 0) / (r.get("eval_duration") or 1) * 1e9
-            report("info", f"Loading took {r.get('load_duration', 0) / 1e9:.1f} s, the whole test {time.time() - t0:.1f} s")
+            load = r.get("load_duration", 0) / 1e9
+            if name in loaded and load < 1:
+                report("info", f"The model was already loaded · the whole test took {time.time() - t0:.1f} s")
+            else:
+                report("info", f"Loading took {load:.1f} s, the whole test {time.time() - t0:.1f} s")
             ps = next((m for m in _ollama("/api/ps").get("models") or [] if m.get("name") == name), None)
             share = round(ps["size_vram"] / ps["size"] * 100) if ps and ps.get("size") else None
             if share is None:
@@ -1186,31 +1198,63 @@ def self_check(quick=False):
 
     # --- web search
     print()
+    local_ok = False
     if LocalSearch.installed():
+        started_here = False
+        if not LocalSearch.reachable() and not quick:
+            print("       Starting the local search engine (SearXNG) for a test...", flush=True)
+            LocalSearch.start()
+            started_here = True
+            for _ in range(60):
+                if LocalSearch.reachable():
+                    break
+                time.sleep(0.5)
         if LocalSearch.reachable():
             try:
                 n = len(search_searxng("open source", LocalSearch.URL))
-                report("ok" if n else "warn", f"Local search engine (SearXNG) answers · {n} results",
-                       "" if n else "SearXNG runs, but found nothing: is there an internet connection?")
+                local_ok = n > 0
+                report("ok" if n else "warn", f"Local search engine (SearXNG) works · {n} results" if n else
+                       "Local search engine (SearXNG) runs, but found no results",
+                       "" if n else "SearXNG runs, but found nothing: is there an internet connection? Its log: "
+                       + os.path.join(STATE_DIR, "searxng.log"))
             except ToolError as e:
                 report("warn", f"Local search engine (SearXNG): {e}")
-        else:
+        elif quick:
             report("info", "Local search engine (SearXNG) is installed; it starts together with OpenKatzeAI.")
+        else:
+            report("fail", "The local search engine (SearXNG) does not start.",
+                   "Its log: " + os.path.join(STATE_DIR, "searxng.log") + "  · Reinstall with: bash install-search.sh")
+        if started_here:
+            LocalSearch.stop()
     else:
         report("info", "No local search engine installed (optional, more reliable): bash install-search.sh")
     if not quick:
-        working = []
+        working, reasons = [], []
         for name, function in ENGINES:
             try:
-                if relevant("open source", function("open source")):
+                found = relevant("open source", function("open source"))
+                if found:
                     working.append(name)
-            except Exception:
-                pass
+                else:
+                    reasons.append(f"{name}: no results recognised (the site may have changed)")
+            except Blocked as e:
+                reasons.append(f"{name}: {e}")
+            except ToolError as e:
+                reasons.append(f"{name}: {'no connection' if 'No internet' in str(e) else e}")
+            except Exception as e:
+                reasons.append(f"{name}: {type(e).__name__}: {e}")
         if working:
-            report("ok", "Web search works via " + ", ".join(working))
+            report("ok", "Built-in search works via " + ", ".join(working))
         else:
-            report("warn", "None of the public search engines answered.",
-                   "No internet connection? Then this is fine: OpenKatzeAI works offline, only web search is unavailable.")
+            report("info" if local_ok else "warn", "The built-in search engines did not answer:")
+            for r in reasons:
+                print("         " + r)
+            if local_ok:
+                print("       -> No problem: your own search engine (SearXNG) is used for web searches.")
+            elif all("no connection" in r for r in reasons):
+                print("       -> No internet connection? Then this is fine: OpenKatzeAI works offline, only web search is unavailable.")
+            else:
+                print("       -> Install your own search engine for reliable search: bash install-search.sh")
 
     # --- OpenKatzeAI itself
     try:
