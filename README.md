@@ -1,6 +1,15 @@
 # OpenKatzeAI
 
 **A private, offline AI chat that runs entirely on your own Linux computer.**
+    OpenKatzeAI isn't trying to reinvent local AI.
+
+    It's an ongoing experiment to build the local AI assistant I'd actually want to use.
+
+    No subscriptions, no unnecessary cloud dependencies, no compromises on privacy.
+
+    Just keep building, improving and learning.
+
+    Because there's always room to make things better.
 
 OpenKatzeAI gives you a ChatGPT-style chat in your browser. The AI model runs
 on your own graphics card through [Ollama](https://ollama.com). Your
