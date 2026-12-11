@@ -1760,10 +1760,12 @@ $("#memoryClear").onclick = () => { if(confirm("Clear the whole memory?")){ $("#
 /* =========================================================================
    Folder picker
    ========================================================================= */
-let folderNow = "";
+let folderNow = "", browseSeq = 0;
 async function browse(path){
+  const seq = ++browseSeq;
   try{
     const d = await (await api("/app/browse?path=" + encodeURIComponent(path || ""))).json();
+    if(seq !== browseSeq) return;     // a newer request was made meanwhile: ignore this older answer
     folderNow = d.path; $("#folderPath").value = d.path;
     $("#folderUp").disabled = !d.parent; $("#folderUp").dataset.path = d.parent || "";
     $("#folderHome").dataset.path = d.home;
@@ -1775,7 +1777,7 @@ async function browse(path){
       it.onclick = () => browse(d.path.replace(/\/$/, "") + "/" + name);
       l.appendChild(it);
     }
-  }catch(e){ $("#folderList").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  }catch(e){ if(seq === browseSeq) $("#folderList").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 $("#folderBtn").onclick = () => { $("#folderDialog").showModal(); browse(settings.folder || ""); };
 $("#folderUp").onclick = e => browse(e.currentTarget.dataset.path);
