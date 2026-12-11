@@ -130,5 +130,79 @@ class Storage(unittest.TestCase):
                 s.conversation_read(cid)
 
 
+class BigOutput(unittest.TestCase):
+    def test_huge_command_output_keeps_start_and_end_only(self):
+        d = tempfile.mkdtemp()
+        try:
+            out = s.tool_run_command(d, {"command": "echo FIRST; head -c 50000000 /dev/zero | tr '\\0' x; echo; echo LAST"})
+            self.assertIn("FIRST", out)
+            self.assertIn("LAST", out)
+            self.assertIn("of output left out", out)
+            self.assertLess(len(out), s.MAX_OUTPUT + 500)
+        finally:
+            shutil.rmtree(d)
+
+
+class Backup(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.saved = (s.MEMORY_FILE, s.CONVERSATIONS_DIR)
+        s.MEMORY_FILE = os.path.join(self.dir, "memory.md")
+        s.CONVERSATIONS_DIR = os.path.join(self.dir, "conversations")
+
+    def tearDown(self):
+        s.MEMORY_FILE, s.CONVERSATIONS_DIR = self.saved
+        shutil.rmtree(self.dir)
+
+    def test_round_trip(self):
+        s.conversation_write({"id": "a1", "title": "One", "updated": 1, "messages": [{"role": "user", "content": "hi"}]})
+        s.memory_write("- fact one\n")
+        data = s.backup_create()
+        self.assertEqual(data["app"], "OpenKatzeAI")
+        shutil.rmtree(s.CONVERSATIONS_DIR)
+        os.remove(s.MEMORY_FILE)
+        result = s.backup_restore(data)
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(s.conversation_read("a1")["title"], "One")
+        self.assertIn("fact one", s.memory_read())
+
+    def test_restore_only_updates_newer_and_never_deletes(self):
+        s.conversation_write({"id": "keep", "title": "Mine", "updated": 5, "messages": []})
+        s.conversation_write({"id": "old", "title": "Local newer", "updated": 9, "messages": []})
+        r = s.backup_restore({"app": "OpenKatzeAI", "conversations": [
+            {"id": "old", "title": "Backup older", "updated": 3, "messages": []},
+            {"id": "new", "title": "Only in backup", "updated": 4, "messages": []},
+            {"id": "../evil", "title": "x", "messages": []},
+            "not a conversation"]})
+        self.assertEqual((r["added"], r["updated"], r["skipped"]), (1, 0, 3))
+        self.assertEqual(s.conversation_read("old")["title"], "Local newer")
+        self.assertEqual(s.conversation_read("keep")["title"], "Mine")
+
+    def test_memory_merge_adds_whole_new_lines_only(self):
+        s.memory_write("- a\n")
+        r = s.backup_restore({"app": "OpenKatzeAI", "conversations": [], "memory": "- a\n- b\n"})
+        self.assertEqual(r["memory_lines"], 1)
+        self.assertEqual(s.memory_read(), "- a\n- b\n")
+
+    def test_rejects_other_files(self):
+        for bad in ({}, {"app": "Other", "conversations": []}, [], "x"):
+            with self.assertRaises(s.ToolError):
+                s.backup_restore(bad)
+
+
+class LocalSearchNotInstalled(unittest.TestCase):
+    def test_not_installed_means_not_used(self):
+        saved = s.LocalSearch.DIR
+        s.LocalSearch.DIR = tempfile.mkdtemp()
+        try:
+            self.assertFalse(s.LocalSearch.installed())
+            self.assertEqual(s.LocalSearch.url(), "")
+            s.LocalSearch.start()            # must do nothing
+            self.assertIsNone(s.LocalSearch.proc)
+        finally:
+            shutil.rmtree(s.LocalSearch.DIR)
+            s.LocalSearch.DIR = saved
+
+
 if __name__ == "__main__":
     unittest.main()

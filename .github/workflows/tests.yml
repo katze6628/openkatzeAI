@@ -1,0 +1,50 @@
+# Runs all tests on every push and pull request, so a mistake never reaches main unnoticed.
+# No graphics card or real model is needed: the browser test uses tests/mock_ollama.py.
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Server unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Markdown renderer tests
+        run: node tests/markdown_test.js
+
+      - name: Shell scripts (shellcheck)
+        run: shellcheck -S warning start.sh install.sh install-search.sh
+
+      - name: Install the test browser
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Browser test of the whole app (fake Ollama)
+        run: python tests/e2e_test.py
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: /tmp/okai_test/shots
+          if-no-files-found: ignore
