@@ -45,6 +45,13 @@ Not a security problem, but by design:
 
 - **Fully free** mode gives the model your own rights, without the sandbox.
   It is an explicit choice, with a warning.
+- The **experiments** (Settings → Experimental) are risky on purpose: a browser
+  with your sign-ins that does not ask first, self-made tools, root mode,
+  managing models, background agents. Each needs an explicit "I understand".
+  What they are *allowed* to do is not a vulnerability; but an experiment
+  that can be switched on without that confirmation, keeps running after it
+  is switched off, leaks the root password, or lets the browser be controlled
+  by another program, is.
 - Programs that already run as *you* can read your files, as with any program.
 - What a model says or refuses is decided by the model, not by OpenKatzeAI.
 

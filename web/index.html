@@ -23,7 +23,9 @@
     <button id="modelBtn" class="model-btn" title="Choose a model"><span class="dot"></span><span class="name">Choose a model</span><span class="caret">▾</span></button>
     <button id="thinkBtn" class="chip" hidden><span>Think</span></button>
     <button id="folderBtn" class="chip"><span>Folder</span></button>
-<button id="offlineBtn" class="chip on" hidden title="Offline mode is on: nothing is sent to the internet. Click to switch it off."><span>Offline</span></button>
+<button id="agentBtn" class="chip" hidden title="Agent mode: your next message becomes a goal for a background agent (experiment)"><span>Agent</span></button>
+    <button id="expChip" class="chip expchip" hidden title="Risky experiments are switched on. Click to see them or to switch all off."><span>Experimental</span></button>
+    <button id="offlineBtn" class="chip on" hidden title="Offline mode is on: nothing is sent to the internet. Click to switch it off."><span>Offline</span></button>
         <button id="webBtn" class="chip"><span>Web</span></button>
     <button id="modeBtn" class="chip"><span>Ask first</span></button>
     <div class="spacer"></div>
@@ -99,6 +101,41 @@
       <button class="btn danger" id="wipeYes" disabled>Delete everything</button>
     </div>
     <p class="explain" id="wipeStatus"></p>
+  </div>
+</dialog>
+
+<!-- Switch on a risky experiment -->
+<dialog id="riskDialog">
+  <div class="dhead"><h2 id="riskTitle">Switch on?</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <p id="riskWhat"></p>
+    <p><b>What can go wrong:</b></p>
+    <ul id="riskList" class="explain"></ul>
+    <p class="explain">You can switch it off at any time in Settings, or with the red label at the top ("Switch all off").</p>
+    <label class="inline riskok"><input type="checkbox" id="riskOk"> I understand the risks and want to switch this on</label>
+    <div class="row2" style="margin-top:14px;justify-content:flex-end">
+      <button class="btn" data-close>Cancel</button>
+      <button class="btn danger" id="riskYes" disabled>Switch on</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Start a background agent -->
+<dialog id="agentDialog">
+  <div class="dhead"><h2>Start a background agent</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <p class="explain">The model works on this goal by itself, on this computer, also when you close this page. It does not ask for permission. Its work appears as a conversation in the list.</p>
+    <label class="field"><span>Goal</span></label>
+    <textarea id="agentGoal" spellcheck="false"></textarea>
+    <div class="row2" style="margin-top:10px">
+      <span>Time limit</span>
+      <input type="number" id="agentTime" min="1" value="1" style="width:90px">
+      <select id="agentUnit"><option value="1">minutes</option><option value="60" selected>hours</option><option value="1440">days</option></select>
+    </div>
+    <div class="row2" style="margin-top:14px;justify-content:flex-end">
+      <button class="btn" data-close>Cancel</button>
+      <button class="btn danger" id="agentStart">Start the agent</button>
+    </div>
   </div>
 </dialog>
 
@@ -227,6 +264,14 @@
     </div>
     <p class="explain" style="margin-top:12px">Or remove everything OpenKatzeAI has stored about you, and start fresh.</p>
     <div class="row2"><button class="btn danger" id="wipeBtn">Delete all my data…</button></div>
+    </details>
+
+    <details class="section" id="secExperimental">
+      <summary>Experimental (risky)</summary>
+    <p class="explain">Proofs of concept that are <b>risky on purpose</b>: they can act on your accounts, run code nobody checked, change your system or work without supervision. Each one is off until you read what can go wrong and tick "I understand". While one is on, a red label shows at the top. Everything they do is logged.</p>
+    <div class="row2"><button class="btn danger" id="expAllOff">Switch all off</button> <button class="btn" id="expLogShow">Show the experiment log</button></div>
+    <div id="expList"></div>
+    <pre id="expLog" class="netlist" hidden></pre>
     </details>
 
     <details class="section" id="secProgram">

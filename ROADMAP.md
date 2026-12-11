@@ -254,6 +254,13 @@ Taken in December 2026, after this review:
 4. **End-to-end encryption: yes, later** (December 2026). See *End-to-end
    encryption* in Phase 8.
 
+5. **Experiments: yes, risky on purpose** (December 2026, 1.5.0). A browser
+   with the user's own sign-ins (no confirmations, by the maintainer's
+   choice), self-made tools, root mode, model self-management and background
+   agents with a time limit per task. They are behind an explicit "I
+   understand", with a red label, a kill switch and a log. Not built, on
+   purpose: anything aimed at other people's systems.
+
 ## 7. The plan, phase by phase
 
 Each phase is a pull request (or a few), with tests and updated
