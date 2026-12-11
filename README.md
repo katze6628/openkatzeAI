@@ -521,6 +521,8 @@ skip the model and search tests.
 | The page says "open it with its icon" | Your browser is not signed in yet (or you use another browser). Open OpenKatzeAI with its icon or `./start.sh` once. |
 | "the sandbox program (bubblewrap) is missing" | Install it with `sudo apt install bubblewrap` (`install.sh` does this too). |
 | "bubblewrap is installed, but this computer does not allow it" | Ubuntu 24.04 and newer block sandboxes for normal users. `./start.sh --check` shows the command that allows it. Debian allows it by default. |
+| "invalid tool call arguments … unexpected end of JSON input" | The model tried to write a file that was too long for one step, so its action was cut off. OpenKatzeAI now catches this and lets the model write the file in parts (you see a step "cut off, trying again in parts"). If it still fails, choose a larger *Conversation memory* in Settings, or ask for smaller files. |
+| The model says there is "no Ollama" or "no internet" on your computer | It looked from inside the command sandbox, which has no network. The model is now told this; switch on *Commands may use the internet* if a command really needs the network. |
 | A command cannot download anything | Commands have no internet in the sandbox. Switch on *Settings → Commands → Commands may use the internet*. |
 | Ollama's log | `journalctl -u ollama -e` |
 
@@ -594,7 +596,7 @@ THROTTLE=6 python3 tests/e2e_test.py
 The tests also run automatically on GitHub for every change (the green check or
 red cross next to each commit). The server unit tests include the sandbox (only the folder is writable, home is
 hidden, the system is read-only, no network, Stop kills it) when bubblewrap is
-installed. The browser test walks through 83 steps: security checks (sign-in
+installed. The browser test walks through 86 steps: security checks (sign-in
 link, cookie and token, private file permissions), moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
 tables and code, titles, regenerating and versions, regenerating with another
@@ -604,7 +606,8 @@ export, downloading models, your own instructions, dark mode and a phone-sized
 screen, backup and restore, loading the model when the app opens, the warning
 when a model does not fit on the graphics card, a folder list that answers
 slowly, the sandbox notice, the extra approval after web content, the Fully
-free confirmation, the network activity list, and stopping OpenKatzeAI with its
+free confirmation, the network activity list, recovering from an action that
+was cut off (writing the file in parts), and stopping OpenKatzeAI with its
 button.
 
 ## Project principles
@@ -628,6 +631,21 @@ known limitations and the security and privacy risks are described in
 [ROADMAP.md](ROADMAP.md).
 
 ## Changelog
+
+### December 2026 – Long files
+
+- **Cut-off actions no longer stop the answer.** When a model writes a file
+  that is too long for one step, Ollama reports
+  `invalid tool call arguments … unexpected end of JSON input`. OpenKatzeAI now
+  tells the model what happened and it writes the file again in parts (at
+  most twice per answer; after that a clear explanation is shown).
+- **`write_file` can append** (`append: true`), so long files are written in
+  parts of about 150 lines. The step is shown as *Adds to …*, and the
+  permission question says *May I add this to the file?*
+- **The model knows about the sandbox.** It is told that commands have no
+  network (so they cannot reach Ollama either) and that this is a limit of the
+  sandbox, not of the computer, so it no longer concludes that "Ollama is not
+  installed".
 
 ### December 2026 – Security round
 

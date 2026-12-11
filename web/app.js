@@ -665,7 +665,7 @@ function toolLabel(name, a){
     list_files:   !a.path || a.path === "." ? "Looks at the folder" : "Looks at folder " + a.path,
     read_file:    "Reads " + (a.path || ""),
     search_files: "Searches files for: " + (a.pattern || ""),
-    write_file:   "Writes " + (a.path || ""),
+    write_file:   (a.append ? "Adds to " : "Writes ") + (a.path || ""),
     edit_file:    "Edits " + (a.path || ""),
     run_command:  "Runs: " + (a.command || ""),
     web_search:   "Searches the web: " + (a.query || ""),
@@ -692,7 +692,7 @@ function fillMessage(d, m, i){
   } else if(m.role === "tool"){
     d.className = "msg";
     const label = toolLabel(m.tool_name, m._args);
-    d.innerHTML = `<details class="step"><summary><span class="t">${esc(label)}</span><span class="s">${m._denied ? "denied" : "result"} ▾</span></summary><pre>${esc(m.content)}</pre></details>`;
+    d.innerHTML = `<details class="step"><summary><span class="t">${esc(label)}</span><span class="s">${m._denied ? "denied" : m._cut ? "cut off, trying again in parts" : "result"} ▾</span></summary><pre>${esc(m.content)}</pre></details>`;
   } else if(m.role === "assistant"){
     d.className = "msg ai";
     let html = "";
@@ -820,8 +820,9 @@ const TOOLS_FOLDER = [
     {path: {type: "string", description: "Path relative to the work folder"}, start_line: {type: "integer", description: "Optional: start at this line (for long files)"}}, ["path"]),
   fn("search_files", "Search all text files in the work folder (or a subfolder) for text or a regular expression. Returns file, line number and the matching line. Also matches file names.",
     {pattern: {type: "string", description: "Text or regular expression (case-insensitive)"}, path: {type: "string", description: "Optional subfolder to search in"}}, ["pattern"]),
-  fn("write_file", "Create a new file, or replace a file completely with new content.",
-    {path: {type: "string", description: "Path relative to the work folder"}, content: {type: "string", description: "The complete content of the file"}}, ["path", "content"]),
+  fn("write_file", "Create a new file, or replace a file completely with new content. Long files (more than about 150 lines) must be written in parts: first call write_file with the first part, then call it again with append: true for each next part.",
+    {path: {type: "string", description: "Path relative to the work folder"}, content: {type: "string", description: "The content of the file (or of this part)"},
+     append: {type: "boolean", description: "Optional: true adds the content to the end of the existing file instead of replacing it"}}, ["path", "content"]),
   fn("edit_file", "Change part of an existing file by replacing an exact piece of text. Preferred over write_file for small changes. old_text must match the file exactly (including spaces and indentation) and occur once, unless replace_all is true.",
     {path: {type: "string", description: "Path relative to the work folder"}, old_text: {type: "string", description: "The exact text to replace"},
      new_text: {type: "string", description: "The new text"}, replace_all: {type: "boolean", description: "Replace every occurrence"}}, ["path", "old_text", "new_text"]),
@@ -846,6 +847,31 @@ const RISKY = /(^|[\s;&|(`$])(sudo|su|pkexec|doas|rm|rmdir|shred|dd|mkfs(\.\w+)?
 const WEB_TOOLS = new Set(["web_search", "fetch_url"]);
 function sawWeb(){ return !!current && current.messages.some(m => m.role === "tool" && WEB_TOOLS.has(m.tool_name)); }
 function isRisky(name, args){ return name === "run_command" && RISKY.test(String(args.command || "")); }
+// Ollama's error when a model's action stops halfway, e.g.
+// 'llama-server returned invalid tool call arguments for "write_file": unexpected end of JSON input'
+const CUT_CALL = /invalid tool call|tool call arguments|unexpected end of JSON/i;
+function cutHelp(err, withTools){
+  return CUT_CALL.test(err) && withTools
+    ? err + ". The model kept writing too much in one step. Try a larger Conversation memory in Settings, or ask for smaller files."
+    : err;
+}
+// The model's action was cut off halfway (usually a file too long for one step), so its arguments are
+// incomplete. Record what happened for the model, so it can try again in smaller parts instead of stopping.
+function recoverCut(err, m, i, model){
+  if(!CUT_CALL.test(err)) return false;
+  const tool = (String(err).match(/for "([\w-]+)"/) || [])[1] || "write_file";
+  m.tool_calls = [{function: {name: tool, arguments: {path: "(cut off)"}}}];
+  m._live = false; update(i);
+  current.messages.push({role: "tool", tool_name: tool, _args: {path: "(cut off)"}, _cut: true,
+    content: `Error: this ${tool} call was cut off before it was complete, so nothing was done. `
+      + (tool === "write_file" ? "The content was too long for one step. Write the file in parts: call write_file with the first part (at most about 150 lines), then call write_file with append: true for each next part. "
+                               : "Make the call shorter. ")
+      + "Do not repeat the same long call."});
+  update(current.messages.length - 1); save();
+  if(usage() > numCtx(model) * 0.85) toast("The conversation memory is almost full. A larger Conversation memory in Settings gives the model more room.", 9000);
+  status("Trying again in smaller parts…");
+  return true;
+}
 function needsPermission(name, args){
   if(settings.mode === "free") return false;
   const web = sawWeb() && (CHANGES.has(name) || name === "save_memory");
@@ -874,6 +900,8 @@ function systemPrompt(withTools, model){
   }
   if(withTools && settings.folder){
     s += `\n\nThe user gave you access to the folder: ${settings.folder}\nYou can list files (list_files), read them (read_file), search them (search_files), create or completely rewrite files (write_file), change parts of existing files (edit_file, preferred for small changes) and run bash commands (run_command; the working directory is this folder). Use paths relative to this folder. Look at what is there before you change something. Briefly say what you did when you are done.`;
+    if(settings.mode !== "free")
+      s += `\nCommands run in a sandbox: only this folder can be changed, the user's home folder is hidden${settings.commandNetwork ? "" : ", and there is no network (also no access to Ollama or other local services)"}. That is a limit of the sandbox, not of the computer: you yourself run on Ollama on this computer.`;
   }
   if(withTools && settings.mode !== "ask"){
     s += "\n\nWORK AUTONOMOUSLY: the user wants you to keep working until the task is completely done, without asking whether you may continue. Make reasonable choices yourself. Look up missing information yourself first (in the files, with commands or on the web). Check your work (for example by building or testing) and fix problems yourself. Only ask the user a question when you truly cannot continue or when a choice really depends on them; then stop and ask one clear question. End with a short summary of what you did.";
@@ -1011,7 +1039,7 @@ async function answer(model){
   if(typeof current.memory !== "string") current.memory = memoryCache;
   await getInfo(model);
   let withTools = can(model, "tools");
-  let finished = false;
+  let finished = false, cuts = 0, recovered = false;
   try{
     const maxSteps = MAX_STEPS[settings.mode];
     for(let step = 0; step < maxSteps; step++){
@@ -1032,6 +1060,8 @@ async function answer(model){
       try{
         r = await api("/api/chat", {method: "POST", body: JSON.stringify(body), signal: aborter.signal});
       }catch(e){
+        if(withTools && e.name !== "AbortError" && cuts < 2 && recoverCut(e.message, m, i, model)){ cuts++; continue; }
+        if(e.name !== "AbortError" && CUT_CALL.test(e.message)) throw new Error(cutHelp(e.message, withTools));
         if(withTools && e.name !== "AbortError" && /does not support tools/i.test(e.message)){
           // This model cannot use tools: try again without them.
           noTools.add(model); store("okai.noTools", [...noTools]);
@@ -1043,7 +1073,8 @@ async function answer(model){
       }
       let last = 0, raw = "";
       for await (const part of lines(r)){
-        if(part.error) throw new Error(part.error);
+        if(part.error && withTools && cuts < 2 && recoverCut(part.error, m, i, model)){ cuts++; recovered = true; break; }
+        if(part.error) throw new Error(cutHelp(part.error, withTools));
         const pm = part.message || {};
         if(pm.thinking) m.thinking += pm.thinking;
         if(pm.content){ raw += pm.content; const s = splitThink(raw); if(s.think) m.thinking = s.think; m.content = s.answer; }
@@ -1071,6 +1102,7 @@ async function answer(model){
           last = performance.now();
         }
       }
+      if(recovered){ recovered = false; continue; }
       m._live = false; update(i); save();
       if(!isLoaded(model)) refreshLoaded();
 
@@ -1149,7 +1181,8 @@ function askPermission(name, args){
     else { const c = String(args.content || ""); detail = esc(`${args.path}\n\n${c.slice(0, 3000)}${c.length > 3000 ? "\n…" : ""}`); }
     const question = risky ? "This command can delete files or change your system. Allow it?"
       : name === "run_command" ? "May I run this command?" : name === "edit_file" ? "May I make this change?"
-      : name === "save_memory" ? "May I remember this for future conversations?" : "May I write this file?";
+      : name === "save_memory" ? "May I remember this for future conversations?"
+      : args.append ? "May I add this to the file?" : "May I write this file?";
     const where = name !== "run_command" ? "" : settings.mode === "free" ? ""
       : `<div class="explain">Runs in the sandbox: it can only change ${esc(settings.folder)}, ${settings.commandNetwork ? "with" : "without"} internet.</div>`;
     d.innerHTML = `<b>${question}</b>${webNote}<pre>${detail}</pre>${where}<div class="row"><button class="btn primary" data-a="yes">Allow</button>`

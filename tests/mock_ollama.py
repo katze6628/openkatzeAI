@@ -114,6 +114,20 @@ class H(BaseHTTPRequestHandler):
             prompt_tokens = sum(len(m.get("content") or "") for m in msgs) // 4 + 50
             done = {"done": True, "eval_count": 120, "eval_duration": 5_000_000_000,
                     "prompt_eval_count": min(prompt_tokens, (ctx or 2048) - 120)}
+            if "big file" in last_user.lower() and b.get("tools"):
+                # A long write_file that gets cut off (as Ollama reports it), then the model writes it in two parts.
+                tool_msgs = [m for m in msgs if m["role"] == "tool"]
+                last = tool_msgs[-1]["content"] if tool_msgs and after_tool else ""
+                if not after_tool:
+                    return self._stream([{"message": {"content": "Writing it now."}},
+                                         {"error": 'llama-server returned invalid tool call arguments for "write_file": unexpected end of JSON input'}])
+                if "cut off" in last:
+                    return self._stream([{"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "write_file",
+                                          "arguments": {"path": "big.py", "content": "part one\n"}}}]}}, done])
+                if last.startswith("Created"):
+                    return self._stream([{"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "write_file",
+                                          "arguments": {"path": "big.py", "content": "part two\n", "append": True}}}]}}, done])
+                return self._stream([{"message": {"content": "Done in two parts."}}, done])
             if not after_tool and b.get("tools"):
                 for key, tool, args in (("list files", "list_files", {"path": "."}),
                                         ("write file", "write_file", {"path": "hello.txt", "content": "hello from the model\n"}),
