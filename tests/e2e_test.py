@@ -44,7 +44,14 @@ for d in (APP, WORK, SHOTS):
     shutil.rmtree(d, ignore_errors=True)
 shutil.copytree(REPO, APP, ignore=shutil.ignore_patterns(".git", "tests", "conversations", "memory.md"))
 os.makedirs(WORK); os.makedirs(SHOTS)
-open(os.path.join(APP, "geheugen.md"), "w").write("- [2026-01-01] old memory fact\n")   # old Dutch name
+# Data from before this start: a memory and one conversation (files made readable for others, as old versions did)
+open(os.path.join(APP, "memory.md"), "w").write("- [2026-01-01] old memory fact\n")
+os.makedirs(os.path.join(APP, "conversations"))
+json.dump({"id": "oldchat1", "title": "Oude chat", "titleSet": True, "updated": int(time.time() * 1000) - 86400000 * 3,
+           "messages": [{"role": "user", "content": "hallo oud"}, {"role": "assistant", "content": "**oud** antwoord"}]},
+          open(os.path.join(APP, "conversations", "oldchat1.json"), "w"))
+os.chmod(os.path.join(APP, "conversations", "oldchat1.json"), 0o644)
+os.chmod(os.path.join(APP, "memory.md"), 0o644)
 open("/tmp/mock_log.jsonl", "w").close()
 
 mock = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_ollama.py"), str(MOCK)])
@@ -96,7 +103,6 @@ try:
     check("no cookie is set (cookies are shared with every port)", "Set-Cookie" not in str(urllib.request.urlopen(URL).headers))
     code, body = raw("app.js")
     check("script file is public but holds no secret", code == 200 and secret not in body)
-    check("old geheugen.md renamed to memory.md", os.path.exists(os.path.join(APP, "memory.md")) and not os.path.exists(os.path.join(APP, "geheugen.md")))
     check("memory.md made private (0600)", os.stat(os.path.join(APP, "memory.md")).st_mode & 0o077 == 0)
 
     with sync_playwright() as p:
@@ -111,13 +117,10 @@ try:
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("response", lambda r: errors.append(f"HTTP {r.status} {r.url}") if r.status >= 400 and "favicon.ico" not in r.url else None)
 
-        # Old Dutch browser data, to test migration
+        # Settings this browser had before (no settings on disk yet)
         page.goto(URL + "icon.svg")   # same origin, but the app does not run here
         page.evaluate("""() => {
-          localStorage.setItem('lai.instellingen', JSON.stringify({model:'gemma4:12b', nl:true, zelfstandig:false, vragen:true, ctx:16384, internet:true, map:''}));
-          localStorage.setItem('lai.gesprekken', JSON.stringify([{id:'oldchat1', titel:'Oude chat', bijgewerkt: Date.now()-86400000*3,
-             berichten:[{role:'user', content:'hallo oud'}, {role:'assistant', content:'**oud** antwoord'}]}]));
-          localStorage.removeItem('okai.settings');
+          localStorage.setItem('okai.settings', JSON.stringify({model:'gemma4:12b', lang:'Dutch', mode:'ask', ctx:16384, internet:true, folder:''}));
           localStorage.setItem('okai.seenVersion', JSON.stringify('0.9.0'));   // as if just updated from 0.9.0
         }""")
         page.goto(LAUNCH)
@@ -138,10 +141,12 @@ try:
         page.click("#newsDialog [data-close]")
         check("the version is remembered", page.evaluate("() => JSON.parse(localStorage.getItem('okai.seenVersion'))") == version)
         page.wait_for_timeout(600)
-        check("old conversation migrated to disk", os.path.exists(os.path.join(APP, "conversations", "oldchat1.json")))
+        check("conversation from disk is listed", "Oude chat" in page.inner_text("#chatList"))
         cf = os.path.join(APP, "conversations", "oldchat1.json")
-        check("conversation file + folder are private", os.stat(cf).st_mode & 0o077 == 0 and os.stat(os.path.dirname(cf)).st_mode & 0o077 == 0)
-        check("old settings migrated (model + Dutch)", page.evaluate("() => { const s = JSON.parse(localStorage.getItem('okai.settings')); return s.model === 'gemma4:12b' && s.lang === 'Dutch'; }"))
+        check("files from before are made private at start", os.stat(cf).st_mode & 0o077 == 0 and os.stat(os.path.dirname(cf)).st_mode & 0o077 == 0)
+        page.wait_for_timeout(500)
+        disk = json.load(open(os.path.join(STATE, "openkatzeai", "settings.json")))
+        check("this browser's settings become the settings on disk", disk.get("model") == "gemma4:12b" and disk.get("lang") == "Dutch", str(disk)[:200])
         check("model button shows short name", page.inner_text("#modelBtn .name") == "gemma4:12b", page.inner_text("#modelBtn .name"))
         for _ in range(50):
             if any(e.get("path") == "/api/generate" and e["body"].get("model") == "gemma4:12b" for e in log_entries()):
@@ -201,7 +206,7 @@ try:
         last = chats[-1]["body"]
         check("chat uses same num_ctx as preload", last["options"]["num_ctx"] == auto)
         check("chat sends think=true", last.get("think") is True)
-        check("system prompt asks for Dutch (migrated)", "Always reply in Dutch" in last["messages"][0]["content"])
+        check("system prompt asks for Dutch (from the settings)", "Always reply in Dutch" in last["messages"][0]["content"])
         page.wait_for_function("() => document.querySelector('#chatList .chat.active div').textContent === 'Test title'", timeout=5000)
         check("automatic title", True)
         check("memory meter uses the model's real token count", "(counted by the model)" in page.get_attribute("#meter", "title"),

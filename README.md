@@ -42,16 +42,15 @@ loaded from the internet.
 12. [Uninstalling](#uninstalling)
 13. [Web search and your own search engine](#web-search-and-your-own-search-engine)
 14. [Speed](#speed)
-15. [Upgrading from the earlier version](#upgrading-from-the-earlier-version)
-16. [Troubleshooting](#troubleshooting)
-17. [How it works](#how-it-works)
-18. [Running the tests](#running-the-tests)
-19. [Making a release](#making-a-release)
-20. [Project principles](#project-principles)
-21. [Roadmap](#roadmap)
-22. [Changelog](#changelog)
-23. [Licences of everything it uses](#licences-of-everything-it-uses)
-24. [License](#license)
+15. [Troubleshooting](#troubleshooting)
+16. [How it works](#how-it-works)
+17. [Running the tests](#running-the-tests)
+18. [Making a release](#making-a-release)
+19. [Project principles](#project-principles)
+20. [Roadmap](#roadmap)
+21. [Changelog](#changelog)
+22. [Licences of everything it uses](#licences-of-everything-it-uses)
+23. [License](#license)
 
 ---
 
@@ -150,6 +149,7 @@ From a terminal in the project folder:
 | `./start.sh --restart` | Stop and start again, for example after an update |
 | `./start.sh --foreground` | Run in the terminal and show its messages (`Ctrl+C` stops) |
 | `./start.sh --check` | Check that everything works and explain what to fix (see [Troubleshooting](#troubleshooting)) |
+| `./start.sh --check --full` | The same, plus a few real tasks for the model (tools, web search, thinking, sandbox) |
 | `./start.sh --update` | Install the newest release from GitHub and restart (see [Updating](#updating)) |
 | `./start.sh --rollback` | Go back to the version you had before the last update |
 | `./start.sh --version` | Show which version you have |
@@ -355,10 +355,10 @@ File actions can never reach outside the chosen folder.
 - **The page loads nothing from the internet**: no fonts, scripts or images
   from other websites. The server enforces this with a Content-Security-Policy.
   Images inside answers are shown as links instead of being loaded.
-- **Web search is optional.** It uses your own search engine
+- **Web search is optional.** It goes through your own search engine
   ([SearXNG](https://docs.searxng.org), installed by `install.sh` and running
-  only on your computer), or otherwise the privacy-friendly DuckDuckGo and
-  Mojeek. Safe search is off, so results are not filtered on content.
+  only on your computer). Safe search is off, so results are not filtered on
+  content.
 - **No content restrictions in the app.** What the model will and won't do is
   decided by the model you choose and the instructions you give it. The app
   asks the model for direct answers without unnecessary warnings or
@@ -512,10 +512,12 @@ later). It then:
 - keeps its settings in `~/.local/share/openkatzeai/searxng/settings.yml`
   (your own changes there are kept when updating).
 
-Without it, OpenKatzeAI searches DuckDuckGo and Mojeek directly. That also
-works, but those sites sometimes ask for a robot check, and then searching
-fails for a while. To use a SearXNG somewhere else on your network, enter its
-address under *Settings → Web search*.
+Web search needs SearXNG. Without it, the model says that it cannot search and
+answers from its own knowledge. (Earlier versions read the search pages of
+DuckDuckGo and Mojeek directly, but that broke whenever those sites changed or
+asked for a robot check, so it was removed in 1.2.0.) To use a SearXNG
+somewhere else on your network, enter its address under *Settings → Web
+search*.
 
 The search engines that SearXNG asks still see your computer's internet
 address, but no cookies or profile are sent. Every search stays on your
@@ -559,22 +561,6 @@ What you can do yourself:
 - **Gemma 4 26B** is a "mixture of experts" model. It often answers faster than
   the 27B and 31B models.
 
-## Upgrading from the earlier version
-
-The first version of this project had a Dutch interface and was called
-*Lokale AI*. Nothing is lost when you upgrade:
-
-- conversations that were stored in the browser are moved to the
-  `conversations/` folder the first time you open the new version;
-- settings (model, folder, context size, web search, Dutch replies, autonomy)
-  are converted;
-- `geheugen.md` is renamed to `memory.md` and `gesprekken/` to `conversations/`;
-- running `install.sh` again replaces the old *Lokale AI* shortcuts and the old
-  Ollama settings file with the OpenKatzeAI versions;
-- the first `./start.sh --update` turns the folder into a git copy and removes
-  the files that are no longer used (`installeer.sh`, `LEESMIJ.md`,
-  `web/icoon.svg`), after saving a copy of the whole folder.
-
 ## Troubleshooting
 
 **Start here:** run `./start.sh --check`. It checks:
@@ -585,12 +571,22 @@ The first version of this project had a Dutch interface and was called
 - whether the model fits completely on the graphics card, and how fast it is;
 - your own search engine (it starts it for the test when OpenKatzeAI is not
   running);
-- the sandbox for commands (bubblewrap);
-- each built-in search engine, with the reason when one does not answer (no
-  connection, a robot check, or a changed website).
+- the sandbox for commands (bubblewrap).
 
 It explains every problem in plain words, with what to do. Add `--quick` to
 skip the model and search tests.
+
+**`./start.sh --check --full`** also gives the model a few real tasks, the way
+the app uses it, with the model you chose in the app (or `--model <name>`):
+
+- write a file with a tool, in a temporary folder that is removed afterwards;
+- read the result of that tool and answer;
+- ask for a web search when it needs current information;
+- think first and then answer correctly (for models that can think);
+- run a command in the sandbox.
+
+Run it after updating Ollama or switching to a new model. It catches problems
+that the automatic tests cannot see, because those use a fake Ollama.
 
 | Problem | What to do |
 |---|---|
@@ -603,7 +599,8 @@ skip the model and search tests.
 | Images cannot be added | Choose a model marked *images*. |
 | "Reading PDF files needs pdftotext" | Install it with `sudo apt install poppler-utils` (`install.sh` does this too). |
 | "This PDF contains no text" | It is a scan (a picture of text). Reading scans (OCR) is planned; until then, a model that supports images can read a screenshot of the page. |
-| Web search does not work | Run `./start.sh --check`: it tests your own search engine and shows why each built-in one fails. Without your own search engine, install it with `bash install-search.sh`. |
+| Web search does not work | Run `./start.sh --check`: it tests your own search engine. Not installed? Run `bash install-search.sh`. |
+| A new model behaves strangely with files or the web | Run `./start.sh --check --full --model <name>`: it gives the model a few real tasks and says which one goes wrong. |
 | The browser asks "Leave page?" | An answer is still being written, or something was not saved yet. Wait a moment, or stay on the page. |
 | "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look in `~/.local/state/openkatzeai/server.log`. |
 | The page says "open it with its icon" | Your browser is not signed in yet (or you use another browser). Open OpenKatzeAI with its icon or `./start.sh` once. |
@@ -626,7 +623,7 @@ skip the model and search tests.
      ├─ commands in a bubblewrap sandbox (except in Fully free)
      ├─ network activity log (every outgoing connection)
      ├─ starts and stops your own search engine (SearXNG, 127.0.0.1:8888)
-     ├─ web search (your SearXNG, or DuckDuckGo / Mojeek)
+     ├─ web search (your SearXNG)
      └─ conversations/ and memory.md on disk
 ```
 
@@ -687,7 +684,8 @@ python3 tests/e2e_test.py
 THROTTLE=6 python3 tests/e2e_test.py
 ```
 
-`python3 -m unittest discover -s tests` also runs `tests/test_uninstall.py`
+`python3 -m unittest discover -s tests` also runs `tests/test_check.py` (the
+real `--check --full` against the fake Ollama), `tests/test_uninstall.py`
 (the real `uninstall.sh` in a temporary home folder: saying no changes
 nothing, Enter keeps data and models, and removing everything) and
 `tests/test_update.py`: it
@@ -789,7 +787,7 @@ computers with an AMD card.
 
 Models you download yourself through a Hugging Face link can have other
 licences (for example the *Qwen Community License*). Check the model's page.
-DuckDuckGo, Mojeek, Hugging Face and the Ollama library are web *services*
+The search engines SearXNG asks, Hugging Face and the Ollama library are web *services*
 that OpenKatzeAI can contact when you ask for it; no code of theirs runs on
 your computer.
 

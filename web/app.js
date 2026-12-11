@@ -55,19 +55,9 @@ const MODES = {
 function load(key, fallback){ try{ const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; }catch{ return fallback; } }
 function store(key, value){ try{ localStorage.setItem(key, JSON.stringify(value)); return true; }catch{ return false; } }
 
-function oldSettings(){
-  // Settings from the earlier Dutch version ("lai.instellingen"), converted once.
-  const o = load("lai.instellingen", null);
-  if(!o) return {};
-  return {
-    model: o.model || "", folder: o.map || "", ctx: Number(o.ctx) || 16384,
-    internet: o.internet !== false, lang: o.nl === false ? "auto" : "Dutch",
-    mode: o.zelfstandig ? "auto" : (o.vragen === false ? "free" : "ask"),
-  };
-}
 const settings = Object.assign(
   {mode: "ask", lang: "auto", ctx: 0, internet: true, offline: false, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}},
-  load("okai.settings", null) || oldSettings());
+  load("okai.settings", null) || {});
 if(!MODES[settings.mode]) settings.mode = "ask";
 // ctx 0 = automatic (fits the graphics card). Once, switch the old default (16K) to automatic.
 if(!load("okai.ctxAuto", false)){ if(Number(settings.ctx) === 16384) settings.ctx = 0; store("okai.ctxAuto", true); }
@@ -656,35 +646,6 @@ function renameChat(id){
   withChat(id, c => { c.title = t.trim().slice(0, 80); c.titleSet = true; c.titleManual = true; });
 }
 function pinChat(id){ withChat(id, c => { c.pinned = !c.pinned; }); }
-
-/* The earlier Dutch version kept conversations in the browser. Move them to disk once. */
-async function migrateBrowserConversations(){
-  const old = load("lai.gesprekken", null);
-  if(!Array.isArray(old) || !old.length) return;
-  const att = a => ({name: a.naam, kind: a.soort === "afbeelding" ? "image" : "text", url: a.url || "", text: a.tekst, truncated: a.ingekort, gone: a.weg});
-  let ok = 0;
-  for(const g of old){
-    const c = {
-      id: String(g.id || newId()).replace(/[^A-Za-z0-9_-]/g, "") || newId(),
-      title: g.titel || "Conversation", titleSet: true, folder: g.map || "", alwaysAllow: !!g.altijd,
-      updated: g.bijgewerkt || Date.now(), summary: g.samenvatting || "", summarisedUpTo: g.samengevatTot,
-      messages: (g.berichten || []).map(b => {
-        const m = {role: b.role, content: b.content || ""};
-        if(b.thinking) m.thinking = b.thinking;
-        if(b.tool_calls) m.tool_calls = b.tool_calls;
-        if(b.tool_name) m.tool_name = b.tool_name;
-        if(b._args) m._args = b._args;
-        if(b._geweigerd) m._denied = true;
-        if(b._fout) m._error = b._fout;
-        if(b.bijlagen) m.attachments = b.bijlagen.map(att);
-        return m;
-      }),
-    };
-    try{ await api("/app/conversation/" + c.id, {method: "POST", body: JSON.stringify(c)}); ok++; }catch{}
-  }
-  if(ok === old.length){ try{ localStorage.removeItem("lai.gesprekken"); localStorage.removeItem("lai.instellingen"); }catch{} }
-  toast(`${ok} earlier conversation(s) moved to the conversations folder.`);
-}
 
 /* =========================================================================
    Drawing
@@ -1610,7 +1571,7 @@ async function openSettings(){
     $("#searchStatus").innerHTML = {
       local: "Your own search engine (SearXNG) is running and is used for every web search.",
       starting: "Your own search engine (SearXNG) is installed and starting.",
-      none: "Tip: for more reliable, private search, install your own search engine once with <code>bash install-search.sh</code> in the OpenKatzeAI folder.",
+      none: settings.searxng ? "" : "Web search is not available yet: install your own search engine once with <code>bash install-search.sh</code> in the OpenKatzeAI folder, or enter another SearXNG below.",
     }[st.search] || "";
   }).catch(() => {});
   if(!$("#settingsDialog").open) $("#settingsDialog").showModal();
@@ -2004,7 +1965,6 @@ document.addEventListener("keydown", e => {
   if(!TOKEN){ signedOut(); return; }
   await loadSettingsFromDisk();
   newChat(false);
-  await migrateBrowserConversations();
   await loadIndex();
   await loadModels();
   await refreshLoaded();

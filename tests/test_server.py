@@ -606,3 +606,18 @@ class OfflineAndDeleting(unittest.TestCase):
             self.assertFalse(os.path.exists(path), path)
         self.assertEqual(s.auto_backups(), [])
         self.assertIsNone(s.auto_backup())                  # nothing left to back up
+
+
+class SearchOnlyThroughSearXNG(unittest.TestCase):
+    def test_without_searxng_a_clear_message(self):
+        old = s.LocalSearch.url
+        s.LocalSearch.url = classmethod(lambda cls: "")
+        try:
+            with self.assertRaises(s.ToolError) as e:
+                s.tool_web_search(None, {"query": "debian"})
+        finally:
+            s.LocalSearch.url = old
+        self.assertIn("bash install-search.sh", str(e.exception))
+
+    def test_no_scraped_search_engines_left(self):
+        self.assertFalse(hasattr(s, "ENGINES") or hasattr(s, "search_ddg") or hasattr(s, "search_mojeek"))

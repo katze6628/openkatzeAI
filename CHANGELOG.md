@@ -3,6 +3,31 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.2.0 – 11 December 2026
+
+Stability and simplicity.
+
+- **`./start.sh --check --full`**: gives the model you chose in the app (or
+  `--model <name>`) a few real tasks, the way the app uses it. It writes a
+  file with a tool (in a temporary folder), reads the tool result and answers,
+  asks for a web search, thinks before answering, and runs a command in the
+  sandbox. This catches problems after an Ollama or model update that the
+  automatic tests, which use a fake Ollama, cannot see.
+- **Web search only through SearXNG.** The built-in DuckDuckGo and Mojeek
+  readers are removed: they read those sites' web pages and broke whenever the
+  pages changed or asked for a robot check. SearXNG is installed by
+  `install.sh`. Without it, the model says plainly that it cannot search and
+  how to install it, and `--check` warns. `--test-search` is removed too (the
+  check tests SearXNG).
+- **Removed the code for upgrading from the first (Dutch) version**: renaming
+  `geheugen.md` and `gesprekken/`, converting the old browser settings and
+  conversations, and removing old files and shortcuts. Since 1.0.0 nobody needs
+  it, and fewer code paths mean fewer ways to break. (`.gitignore` still lists
+  the old names, so old private files can never be committed by accident.)
+- About 180 lines of search and upgrade code were removed from `server.py`
+  (net 51 lines shorter, because `--check --full` was added) and 40 from
+  `web/app.js`.
+
 ## 1.1.0 – 11 December 2026
 
 - **The same settings in every browser.** Settings are now stored on disk

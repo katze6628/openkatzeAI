@@ -132,10 +132,6 @@ update() {
     rm -rf "$tmp"
     git reset -q --hard HEAD
     fresh=1          # just converted: go straight to the release below
-    # Files of the very first (Dutch) version that are no longer used; they are in the backup above.
-    for old in installeer.sh LEESMIJ.md web/icoon.svg; do
-      [ -f "$old" ] && rm -f "$old" && echo "Removed the old file $old"
-    done
   fi
   before="$(git rev-parse HEAD)"
   echo "Looking for a new version..."
