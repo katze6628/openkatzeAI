@@ -356,6 +356,54 @@ try:
         page.wait_for_selector(".ask", state="hidden", timeout=5000)
         page.click("#modeBtn"); page.click("#popup .item:has-text('Ask first')")
 
+        # Sources under an answer (the fake Ollama also plays a SearXNG search engine)
+        page.click("#newChat")
+        page.evaluate(f"() => {{ settings.searxng = 'http://127.0.0.1:{MOCK}'; settings.internet = true; saveSettings(); drawChips(); }}")
+        page.fill("#input", "search the web please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector("text=Debian 13 is trixie", timeout=10000)
+        page.wait_for_selector(".turnbar", timeout=10000)
+        src = page.locator(".msg.ai .sources a")
+        check("sources are shown under the answer (only the linked result)", src.count() == 1 and "debian.org" in src.first.inner_text(),
+              page.inner_text(".msg.ai .sources") if page.locator(".msg.ai .sources").count() else "none")
+        check("source links open safely in a new tab", src.first.get_attribute("rel") == "noopener noreferrer" and src.first.get_attribute("target") == "_blank")
+        page.screenshot(path=f"{SHOTS}/06b_sources.png")
+
+        # Continue: an answer that ran out of room offers one click to go on
+        page.fill("#input", "long answer please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".turnbar [data-a=continue]", timeout=10000)
+        check("Continue appears after a cut-off answer", True)
+        page.click(".turnbar [data-a=continue]")
+        page.wait_for_selector(".msg.user >> text=Continue where you stopped.", timeout=10000)
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("Continue sends a follow-up and the button goes away", page.locator(".turnbar [data-a=continue]").count() == 0)
+
+        # Offline mode: enforced by the server
+        page.click("#settingsBtn")
+        page.check("#optOffline")
+        page.wait_for_timeout(500)
+        saved = json.load(open(os.path.join(STATE, "openkatzeai", "settings.json")))
+        check("offline mode is saved on disk at once", saved.get("offline") is True)
+        page.keyboard.press("Escape")
+        check("Offline chip shown and Web hidden", page.is_visible("#offlineBtn") and not page.is_visible("#webBtn"))
+        code, body = raw("api/pull", {"X-Token": secret, "Content-Type": "application/json"}, b'{"model": "x"}')
+        check("the server refuses model downloads while offline", code == 403 and "offline mode" in body, body[:120])
+        check("no web tools are offered to the model while offline", page.evaluate("() => !toolList().some(t => t.function.name === 'web_search')"))
+        page.click("#offlineBtn")
+        page.wait_for_timeout(500)
+        check("one click on the chip switches offline mode off",
+              json.load(open(os.path.join(STATE, "openkatzeai", "settings.json"))).get("offline") is False and page.is_visible("#webBtn"))
+
+        # The same settings in another browser (read from disk)
+        ctx2 = browser.new_context()
+        p2 = ctx2.new_page()
+        p2.goto(LAUNCH)
+        p2.wait_for_selector("#chatList .chat", timeout=10000)
+        same = p2.evaluate("() => [settings.lang, settings.searxng]")
+        check("another browser gets the same settings from disk", same == ["Dutch", f"http://127.0.0.1:{MOCK}"], str(same))
+        ctx2.close()
+
         # No-tools model fallback
         page.click("#modelBtn"); page.click("#popup .item:has-text('tiny:1b')")
         page.fill("#input", "hi tiny")
@@ -496,6 +544,40 @@ try:
         page.wait_for_function("() => document.querySelector('#netStatus').textContent.includes('Cleared')", timeout=5000)
         check("network list can be cleared", not os.path.exists(os.path.join(STATE, "openkatzeai", "network.log")))
         page.keyboard.press("Escape")
+
+        # Delete all conversations at once
+        page.click("#settingsBtn")
+        n_before = page.evaluate("() => chatIndex.length")
+        page.click("#deleteChatsBtn")
+        check("first click only asks to confirm, with the number", f"delete {n_before} conversation" in page.inner_text("#deleteChatsBtn"))
+        page.click("#deleteChatsBtn")
+        page.wait_for_function("() => document.querySelector('#deleteChatsStatus').textContent.startsWith('Deleted')", timeout=8000)
+        left = [n for n in os.listdir(os.path.join(APP, "conversations")) if n.endswith((".json", ".bak"))]
+        check("all conversations and their previous versions are deleted", n_before > 0 and left == [] and page.evaluate("() => chatIndex.length") == 0, str(left))
+        check("the model is taken out of the graphics card too",
+              any(e.get("path") == "/api/generate" and e["body"].get("keep_alive") == 0 for e in log_entries()[-20:]))
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(1500)
+        check("a deleted conversation does not come back (no late save)", [n for n in os.listdir(os.path.join(APP, "conversations")) if n.endswith(".json")] == [])
+
+        # Delete all my data
+        page.fill("#input", "Hello there")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        page.click("#settingsBtn")
+        page.click("#wipeBtn")
+        check("delete everything needs 'delete' typed", page.is_disabled("#wipeYes"))
+        page.fill("#wipeConfirm", "delete")
+        page.click("#wipeYes")
+        page.wait_for_function("() => !document.querySelector('#wipeDialog[open]')", timeout=10000)
+        page.wait_for_selector("#chatList", timeout=10000)
+        page.wait_for_timeout(1000)
+        st = os.path.join(STATE, "openkatzeai")
+        check("all data is deleted", [n for n in os.listdir(os.path.join(APP, "conversations")) if n.endswith(".json")] == []
+              and not os.path.exists(os.path.join(APP, "memory.md")) and not os.listdir(os.path.join(st, "backups"))
+              and not os.path.exists(os.path.join(st, "network.log")))
+        check("after deleting, the app starts fresh with default settings", page.evaluate("() => settings.lang") == "auto")
+        check("models are kept unless asked", not any(e.get("path") == "/api/delete" for e in log_entries()))
 
         # "Stop OpenKatzeAI": two clicks, frees the graphics card, stops the server
         m.close()

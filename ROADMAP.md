@@ -86,7 +86,7 @@ what ChatGPT and Claude typically offer.
 | Edit previous messages | ✅ | But editing removes everything after the message. |
 | Branch conversations | 🟡 | Only the last answer has versions. Editing an earlier message does not keep the old branch. |
 | Stop generation | ✅ | Also stops running commands. |
-| Continue a cut-off answer | ❌ | The user has to type "continue". |
+| Continue a cut-off answer | ✅ | *Continue* button after a cut-off (`done_reason: length`), stopped or step-limited answer (1.1.0). |
 | Multiple local models | ✅ | Model picker, switching, per-conversation model. |
 | Model-specific settings | 🟡 | Only "Think" is per model. Context size, temperature and instructions are global. |
 | Automatic best context size for the graphics card | ✅ | *Automatic* (default): free video memory, model size and KV bytes per token (full-attention layers only); halved once if the model still does not fit. |
@@ -109,7 +109,7 @@ what ChatGPT and Claude typically offer.
 | Feature | Status | Notes |
 |---|---|---|
 | Integrated local SearXNG | ✅ | Installed by `install.sh`, starts and stops with OpenKatzeAI. |
-| Citations and source links | 🟡 | The model is asked to mention links, but sources are not shown as a list under the answer. |
+| Citations and source links | ✅ | Numbered sources under the answer: pages read and linked search results (1.1.0). Not yet: [1]-style markers inside the text. |
 | Search result summarisation | ✅ | The model reads results and pages itself. |
 | Multiple search queries | 🟡 | The model may search several times, but there is no structured plan. |
 | Research mode | ❌ | |
@@ -184,8 +184,8 @@ what ChatGPT and Claude typically offer.
 | No telemetry | ✅ | None in OpenKatzeAI. |
 | No hidden external calls from the page | ✅ | Enforced by the Content-Security-Policy. |
 | Clear network activity monitoring | ✅ | Settings → Network activity: every outgoing connection with time, reason and destination. No live indicator yet. |
-| Local data management, export, deletion | 🟡 | Backup (manual and automatic daily, last 7), a previous version of every conversation, per-conversation delete; no "delete all my data" or per-category export. |
-| Configurable network access | 🟡 | The Web switch per session; no global offline mode that also blocks downloads and updates. |
+| Local data management, export, deletion | 🟡 | Backup (manual and automatic daily, last 7), a previous version of every conversation, per-conversation delete; "Delete all conversations" and "Delete all my data" (1.1.0); no per-category export yet. |
+| Configurable network access | ✅ | The Web switch, and Offline mode (1.1.0), enforced by the server: blocks search, pages, model downloads, updates and command network. |
 | Disclosure whenever data leaves the computer | 🟡 | Visible as steps in the conversation, but not as a consistent indicator. |
 
 ## 4. Architectural limitations
@@ -260,8 +260,8 @@ documentation. Effort: **S** = hours, **M** = a day, **L** = several days.
 | Item | Why | How | Effort |
 |---|---|---|---|
 | ✅ **PDF, Word and OpenDocument attachments** (done, with 6 unit tests and 2 browser checks) | The most common files today are refused. | PDF via `pdftotext` (poppler-utils, already in Debian, GPL) with a clear message if it is missing; `.docx` and `.odt` with own code (both are ZIP files with XML, readable with the standard library). Both as attachments and for the model in the assigned folder (`read_file`). | M |
-| **Sources under answers** | Citations you can check are the core of trustworthy web answers. | Collect every URL from `web_search` and `fetch_url` in a turn and show them as a numbered list under the answer; ask the model to cite as [1], [2]. | S |
-| **Continue button** | Answers cut off by Stop or by length need retyping today. | Show "Continue" when `done_reason` is `length` or the answer was stopped; send a continuation request. | S |
+| **Sources under answers** ✅ | Citations you can check are the core of trustworthy web answers. | Collect every URL from `web_search` and `fetch_url` in a turn and show them as a numbered list under the answer; ask the model to cite as [1], [2]. | S |
+| **Continue button** ✅ | Answers cut off by Stop or by length need retyping today. | Show "Continue" when `done_reason` is `length` or the answer was stopped; send a continuation request. | S |
 | **Model-specific settings and personalities** | Different models and tasks need different context sizes, temperatures and instructions. | Per model: context size, temperature, "Think". Personalities: named sets of instructions, chosen per conversation. | M |
 | **Automatic best context size** ✅ | Users should not have to guess what fits on the card. | Done in 1.0.0: computed from `/app/gpu` (amdgpu sysfs or nvidia-smi), the model size and its KV size per token; one automatic step down using `size_vram` from `/api/ps`, remembered per model. | M |
 | **Untrusted-content guard (risk 1, part a+b)** | Closes the most serious gap now, before the sandbox exists. | Mark tool results from the web and files as untrusted; require approval for commands after web content was read, also in Autonomous mode. | S |
@@ -271,10 +271,10 @@ documentation. Effort: **S** = hours, **M** = a day, **L** = several days.
 | Item | Why | How | Effort |
 |---|---|---|---|
 | **Network activity log** ✅ | "Clear network activity monitoring" and "explicit disclosure". | Done: the server records every outgoing request (search, page, model download, update) with time, reason and destination; Settings shows and clears it. Still to do: a small live indicator. | M |
-| **Offline mode** | "Configurable network access". | One switch that blocks all outgoing requests (search, pages, downloads, SearXNG), with a clear indicator. | S |
+| **Offline mode** ✅ | "Configurable network access". | One switch that blocks all outgoing requests (search, pages, downloads, SearXNG), with a clear indicator. | S |
 | **Quieter SearXNG (risk 4)** ✅ | No third-party requests the user did not ask for. | Done, and pinned to a tested version. | S |
-| **Settings on disk** 🟡 | Same settings in every browser, included in backups. | Partly done in 1.0.0: a copy is kept in `settings.json` for the automatic backups. Still to do: read them from there, so every browser has the same settings. | S |
-| **"Delete all my data" and per-category export** | Data ownership. | Settings → Data: export or delete conversations, memory, settings and the search engine separately, with a confirmation. | S |
+| **Settings on disk** ✅ | Same settings in every browser, included in backups. | Done in 1.1.0: `settings.json` is the source, the browser keeps a copy. | S |
+| **"Delete all my data" and per-category export** 🟡 (delete done in 1.1.0, plus `uninstall.sh`) | Data ownership. | Settings → Data: export or delete conversations, memory, settings and the search engine separately, with a confirmation. | S |
 | **Split the page into modules (limitation 1)** 🟡 | Maintainability, and a stricter CSP. | Done: separate `app.js` and `style.css`, CSP `script-src 'self'`. Still to do: ES modules. | M |
 
 ### Phase 3 – Better memory

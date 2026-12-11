@@ -66,19 +66,33 @@ function oldSettings(){
   };
 }
 const settings = Object.assign(
-  {mode: "ask", lang: "auto", ctx: 0, internet: true, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}},
+  {mode: "ask", lang: "auto", ctx: 0, internet: true, offline: false, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}},
   load("okai.settings", null) || oldSettings());
 if(!MODES[settings.mode]) settings.mode = "ask";
 // ctx 0 = automatic (fits the graphics card). Once, switch the old default (16K) to automatic.
 if(!load("okai.ctxAuto", false)){ if(Number(settings.ctx) === 16384) settings.ctx = 0; store("okai.ctxAuto", true); }
-let settingsCopyTimer = 0;
+// Settings live on disk (settings.json, through the server), so every browser has the same settings and the
+// backups include them. The browser keeps a copy, used when the server cannot be reached.
+let settingsTimer = 0, settingsLoaded = false;
 function saveSettings(){
   store("okai.settings", settings);
-  // A copy on disk, so the automatic backups include the settings too.
-  clearTimeout(settingsCopyTimer);
-  settingsCopyTimer = setTimeout(() => { if(TOKEN) api("/app/settings", {method: "POST", body: JSON.stringify(settings)}).catch(() => {}); }, 1500);
+  if(!settingsLoaded) return;                       // never overwrite the disk copy before it was read
+  clearTimeout(settingsTimer);
+  settingsTimer = setTimeout(() => { if(TOKEN) api("/app/settings", {method: "POST", body: JSON.stringify(settings)}).catch(() => {}); }, 300);
 }
-saveSettings();
+async function loadSettingsFromDisk(){
+  try{
+    const saved = (await (await api("/app/settings")).json()).settings;
+    if(saved && typeof saved === "object"){
+      for(const k of Object.keys(saved)) if(k in settings && typeof saved[k] === typeof settings[k]) settings[k] = saved[k];
+      if(!MODES[settings.mode]) settings.mode = "ask";
+    }
+    settingsLoaded = true;
+    if(!saved) saveSettings();                      // first time: this browser's settings become the disk copy
+    else store("okai.settings", settings);
+  }catch{ settingsLoaded = true; }
+}
+store("okai.settings", settings);
 
 let current = null;            // the open conversation
 let chatIndex = [];            // summaries of all conversations (from the server)
@@ -720,6 +734,8 @@ function drawChips(){
   f.title = settings.folder ? `The model can work in ${settings.folder}. Click to change.` : "Assign a folder the model can work in";
   f.classList.toggle("on", !!settings.folder);
   const w = $("#webBtn");
+  w.hidden = !!settings.offline;
+  $("#offlineBtn").hidden = !settings.offline;
   w.classList.toggle("on", !!settings.internet);
   w.title = settings.internet ? "Web search is ON (click to switch off)" : "Web search is OFF (click to switch on)";
   const mode = MODES[settings.mode], mb = $("#modeBtn");
@@ -801,6 +817,7 @@ function fillMessage(d, m, i){
       html += `<details class="think"${open ? " open" : ""}><summary>${open ? "Thinking…" : "Thought process"}</summary><div>${esc(m.thinking.trim())}</div></details>`;
     }
     if(m.content) html += `<div class="content">${markdown(m.content)}</div>`;
+    if(!m._live) html += sourcesHtml(m.sources);
     if(m._live && !m.content && !(m.tool_calls && m.tool_calls.length) && !(m.thinking && m.thinking.trim())) html += `<span class="cursor"></span>`;
     if(!m._live && m.content){
       const st = m.stats || {};
@@ -846,6 +863,13 @@ function drawTurnBar(){
     const next = bar.querySelector('[data-a="next"]'); next.disabled = um.active >= n - 1; next.onclick = () => switchVersion(1);
   }
   bar.querySelector('[data-a="again"]').onclick = () => regenerate();
+  const lastMsg = current.messages[current.messages.length - 1];
+  if(lastMsg && lastMsg.role === "assistant" && (lastMsg._cutoff || lastMsg._stopped || /^Stopped after \d+ steps/.test(lastMsg._error || ""))){
+    // The answer was cut off, stopped by you, or hit the step limit: one click to let the model go on.
+    const c = document.createElement("button"); c.dataset.a = "continue"; c.textContent = "Continue"; c.title = "Let the model go on where it stopped";
+    c.onclick = () => { $("#input").value = "Continue where you stopped."; send(); };
+    bar.prepend(c);
+  }
   bar.querySelector('[data-a="with"]').onclick = e => openModelMenu(e.currentTarget, name => regenerate(name), "Regenerate with");
   $("#column").appendChild(bar);
 }
@@ -938,7 +962,8 @@ const TOOLS_MEMORY = [
   fn("save_memory", "Remember an important fact for future conversations: new information you found online that is newer than your own knowledge, or something the user wants you to remember. Short and concrete.",
     {fact: {type: "string", description: "The fact in one sentence, with a date or source when relevant"}}, ["fact"]),
 ];
-function toolList(){ return [...(settings.internet ? TOOLS_WEB : []), ...TOOLS_MEMORY, ...(settings.folder ? TOOLS_FOLDER : [])]; }
+function webOn(){ return !!settings.internet && !settings.offline; }
+function toolList(){ return [...(webOn() ? TOOLS_WEB : []), ...TOOLS_MEMORY, ...(settings.folder ? TOOLS_FOLDER : [])]; }
 const CHANGES = new Set(["write_file", "edit_file", "run_command"]);
 // Even in autonomous mode the user is asked before these commands run.
 const RISKY = /(^|[\s;&|(`$])(sudo|su|pkexec|doas|rm|rmdir|shred|dd|mkfs(\.\w+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt|systemctl|kill|pkill|killall|truncate)(\s|$)|\bfind\b[^\n]*\s-delete\b|\bgit\s+(push|reset\s+--hard|clean|checkout\s+--)\b|\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z)?sh\b|>\s*\/dev\/(sd|nvme)|\bchmod\s+-R\b|\bchown\b|:\(\)\s*\{/i;
@@ -972,6 +997,33 @@ function recoverCut(err, m, i, model){
   status("Trying again in smaller parts…");
   return true;
 }
+/* Sources: the web pages behind an answer, shown under it like cloud assistants do. Pages the model read,
+   and search results it links to; if it links to none, the first search results it got. */
+function sourcesOfTurn(answer){
+  const out = [], seen = new Set();
+  const add = (url, title) => {
+    if(!/^https?:\/\//i.test(url) || seen.has(url.replace(/\/$/, ""))) return;
+    seen.add(url.replace(/\/$/, "")); out.push({url, title: (title || "").slice(0, 120)});
+  };
+  const u = lastUserIndex(), found = [];
+  for(const t of current.messages.slice(u + 1)){
+    if(t.role !== "tool" || String(t.content || "").startsWith("Error")) continue;
+    if(t.tool_name === "fetch_url" && t._args && t._args.url) add(String(t._args.url), "");
+    if(t.tool_name === "web_search")
+      for(const r of String(t.content).matchAll(/^\d+\. (.+)\n\s+(https?:\/\/\S+)/gm)) found.push({title: r[1], url: r[2]});
+  }
+  const text = answer || "";
+  for(const r of found) if(text.includes(r.url) || text.includes(r.url.replace(/\/$/, ""))) add(r.url, r.title);
+  if(!out.length) for(const r of found.slice(0, 5)) add(r.url, r.title);
+  return out.slice(0, 8);
+}
+function sourcesHtml(list){
+  if(!list || !list.length) return "";
+  return `<div class="sources"><span class="label">Sources</span>` + list.map((x, n) => {
+    let host = ""; try{ host = new URL(x.url).hostname.replace(/^www\./, ""); }catch{ return ""; }
+    return `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(x.url)}"><span class="n">${n + 1}</span>${esc(host)}${x.title ? " · " + esc(x.title) : ""}</a>`;
+  }).join("") + `</div>`;
+}
 function needsPermission(name, args){
   if(settings.mode === "free") return false;
   const web = sawWeb() && (CHANGES.has(name) || name === "save_memory");
@@ -992,7 +1044,7 @@ function systemPrompt(withTools, model){
   s += settings.lang === "auto" ? " Reply in the language the user writes in." : ` Always reply in ${settings.lang}, unless the user explicitly asks for another language.`;
   s += " Give direct, complete and honest answers. Do not add unnecessary warnings, disclaimers or moralising remarks."
     + " Use Markdown for formatting: headings, lists, tables, and fenced code blocks with a language name.";
-  if(withTools && settings.internet){
+  if(withTools && webOn()){
     s += "\n\nYou can search the web (web_search) and read pages (fetch_url). Your own knowledge has a cut-off date and may be out of date, so search for current events, prices, software versions, or whenever you are not sure. Mention the sources (links) you used.";
     s += " When you find something important online that is newer than your own knowledge, store it briefly with save_memory so you know it next time.";
   } else if(withTools){
@@ -1171,7 +1223,7 @@ async function answer(model){
         }
         throw e;
       }
-      let last = 0, raw = "";
+      let last = 0, raw = "", part_done_reason = "";
       for await (const part of lines(r)){
         if(part.error && withTools && cuts < 2 && recoverCut(part.error, m, i, model)){ cuts++; recovered = true; break; }
         if(part.error) throw new Error(cutHelp(part.error, withTools));
@@ -1182,6 +1234,7 @@ async function answer(model){
         if(!firstAt && (pm.content || pm.thinking)) firstAt = performance.now();
         if(m.content && status.text() !== "Writing…" && !part.done) status("Writing…");
         if(part.done){
+          part_done_reason = part.done_reason || "";
           const tps = part.eval_count && part.eval_duration ? part.eval_count / (part.eval_duration / 1e9) : 0;
           m.stats = {tps: Math.round(tps * 10) / 10, secs: Math.round((performance.now() - t0) / 100) / 10, tokens: part.eval_count || 0,
             first: firstAt ? Math.round((firstAt - t0) / 100) / 10 : 0};
@@ -1206,7 +1259,12 @@ async function answer(model){
       m._live = false; update(i); save();
       if(!isLoaded(model)) refreshLoaded();
 
-      if(!m.tool_calls || !m.tool_calls.length){ finished = true; break; }
+      if(!m.tool_calls || !m.tool_calls.length){
+        m.sources = sourcesOfTurn(m.content);
+        if(part_done_reason === "length") m._cutoff = true;      // ran out of room: offer "Continue"
+        if(m.sources.length || m._cutoff){ update(i); save(); }
+        finished = true; break;
+      }
 
       for(const call of m.tool_calls){
         const name = call.function && call.function.name;
@@ -1245,6 +1303,7 @@ async function answer(model){
     if(lastMsg && lastMsg.role === "assistant") lastMsg._live = false;
     if(e.name === "AbortError"){
       if(lastMsg && lastMsg.role === "assistant" && !lastMsg.content && !lastMsg.thinking && !lastMsg.tool_calls) current.messages.pop();
+      else if(lastMsg && lastMsg.role === "assistant" && lastMsg.content) lastMsg._stopped = true;
       status("Stopped");
     } else {
       current.messages.push({role: "assistant", content: "", _error: "Something went wrong: " + e.message, model});
@@ -1539,6 +1598,8 @@ async function openSettings(){
   $("#optInstructions").value = settings.instructions;
   $("#optSearxng").value = settings.searxng;
   $("#optCmdNet").checked = !!settings.commandNetwork;
+  $("#optOffline").checked = !!settings.offline;
+  $("#pullBtn").disabled = !!settings.offline;
   $("#instructionsStatus").textContent = "";
   $("#memoryText").value = await loadMemory();
   $("#memoryStatus").textContent = "";
@@ -1594,6 +1655,7 @@ let pullAborter = null;
 async function download(){
   const name = normaliseModel($("#pullName").value);
   if(!name || pullAborter) return;
+  if(settings.offline){ toast("Offline mode is on. Switch it off in Settings to download models."); return; }
   const btn = $("#pullBtn"); btn.disabled = true;
   pullAborter = new AbortController();
   $("#pullCancel").textContent = "Cancel";
@@ -1700,6 +1762,58 @@ async function drawAutoBackups(){
     list.replaceChildren(rows);
   }catch(e){ if(seq === backupDrawSeq) list.textContent = ""; }
 }
+/* Your data: delete all conversations, or everything. */
+async function waitForSaves(){
+  for(const x of Object.values(saving)) clearTimeout(x.retry);
+  for(let i = 0; i < 50 && Object.values(saving).some(x => x.busy); i++) await new Promise(r => setTimeout(r, 100));
+  Object.keys(saving).forEach(k => delete saving[k]);
+}
+$("#deleteChatsBtn").onclick = async () => {
+  const b = $("#deleteChatsBtn");
+  if(busy){ toast("Wait until the answer is finished, or stop it first."); return; }
+  if(!b.classList.contains("sure")){
+    b.classList.add("sure"); b.textContent = `Click again to delete ${chatIndex.length} conversation(s)`;
+    clearTimeout(b._t); b._t = setTimeout(() => { b.classList.remove("sure"); b.textContent = "Delete all conversations"; }, 5000);
+    return;
+  }
+  clearTimeout(b._t); b.classList.remove("sure"); b.textContent = "Delete all conversations"; b.disabled = true;
+  try{
+    await waitForSaves();
+    const r = await (await api("/app/delete-all-conversations", {method: "POST",
+      body: JSON.stringify({backups: $("#deleteChatsBackups").checked})})).json();
+    chatIndex = []; searchResults = null; current = null; loaded = [];
+    newChat(false); drawAll();
+    $("#deleteChatsStatus").textContent = `Deleted ${r.conversations} conversation(s)` + (r.backups !== undefined ? ` and ${r.backups} automatic backup(s).` : ".");
+    drawAutoBackups();
+  }catch(e){ $("#deleteChatsStatus").textContent = "Failed: " + e.message; }
+  finally{ b.disabled = false; }
+};
+$("#wipeBtn").onclick = () => {
+  if(busy){ toast("Wait until the answer is finished, or stop it first."); return; }
+  const gb = models.reduce((a, m) => a + (m.size || 0), 0) / 1e9;
+  $("#wipeModelsSize").textContent = models.length ? `(${models.length}, ${gb.toFixed(1)} GB)` : "(none)";
+  $("#wipeModels").checked = false; $("#wipeConfirm").value = ""; $("#wipeYes").disabled = true; $("#wipeStatus").textContent = "";
+  $("#wipeDialog").showModal();
+};
+$("#wipeConfirm").oninput = e => { $("#wipeYes").disabled = e.target.value.trim().toLowerCase() !== "delete"; };
+$("#wipeYes").onclick = async () => {
+  $("#wipeYes").disabled = true; $("#wipeStatus").textContent = "Deleting…";
+  try{
+    await waitForSaves();
+    await api("/app/delete-all-data", {method: "POST"});
+    if($("#wipeModels").checked){
+      for(const m of models){
+        $("#wipeStatus").textContent = "Deleting model " + shortName(m.name) + "…";
+        await api("/api/delete", {method: "DELETE", body: JSON.stringify({model: m.name})}).catch(() => {});
+      }
+    }
+    // This browser's own copy too (but stay signed in).
+    try{ for(const k of Object.keys(localStorage)) if(k !== "okai.token") localStorage.removeItem(k); }catch{}
+    $("#wipeStatus").textContent = "Done. Starting fresh…";
+    setTimeout(() => location.reload(), 800);
+  }catch(e){ $("#wipeStatus").textContent = "Failed: " + e.message; $("#wipeYes").disabled = false; }
+};
+
 /* After an update: show the notes of the new version once (from CHANGELOG.md, read offline). */
 async function showWhatIsNew(){
   try{
@@ -1815,6 +1929,16 @@ $("#netClear").onclick = async () => {
   catch(e){ $("#netStatus").textContent = e.message; }
 };
 $("#webBtn").onclick = () => { settings.internet = !settings.internet; saveSettings(); drawChips(); drawMeter(); };
+function setOffline(on){
+  settings.offline = on; store("okai.settings", settings); drawChips(); drawMeter();
+  // At once (not after a short delay), because the server enforces it from the settings on disk.
+  clearTimeout(settingsTimer);
+  api("/app/settings", {method: "POST", body: JSON.stringify(settings)}).catch(e => toast("Could not save: " + e.message));
+  $("#optOffline").checked = on; $("#pullBtn").disabled = on;
+  toast(on ? "Offline mode is on: nothing is sent to the internet." : "Offline mode is off.");
+}
+$("#offlineBtn").onclick = () => setOffline(false);
+$("#optOffline").onchange = e => setOffline(e.target.checked);
 $("#newChat").onclick = () => newChat();
 $("#settingsBtn").onclick = openSettings;
 $("#quitBtn").onclick = async () => {
@@ -1878,6 +2002,7 @@ document.addEventListener("keydown", e => {
 (async () => {
   await signIn();
   if(!TOKEN){ signedOut(); return; }
+  await loadSettingsFromDisk();
   newChat(false);
   await migrateBrowserConversations();
   await loadIndex();

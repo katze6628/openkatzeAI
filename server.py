@@ -77,6 +77,20 @@ DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".
 MIN_OLLAMA = (0, 9, 0)         # first version with the "think" switch
 
 
+OFFLINE_MESSAGE = ("OpenKatzeAI is in offline mode: nothing may be sent to the internet. "
+                   "Switch it off in Settings (Offline mode) to use the web, download models or update.")
+
+
+def offline():
+    """True when the user switched on Offline mode (Settings). Read from the settings on disk every time,
+    so it applies at once and also to start.sh --update."""
+    try:
+        with open(os.path.join(STATE_DIR, "settings.json"), encoding="utf-8") as f:
+            return json.load(f).get("offline") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 _net_lock = threading.Lock()
 MAX_NET_LOG = 512 * 1024
 
@@ -729,6 +743,8 @@ _opener = urllib.request.build_opener(SafeRedirect)
 
 
 def fetch(url, data=None, timeout=20, extra=None, why="Read a web page (fetch_url)"):
+    if offline():
+        raise ToolError(OFFLINE_MESSAGE)
     headers = {
         "User-Agent": BROWSER_UA,
         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
@@ -872,6 +888,8 @@ class LocalSearch:
 def search_searxng(query, address):
     """Your own SearXNG (a free, self-hostable meta search engine).
     'json' must be enabled under search.formats in its settings.yml."""
+    if offline():
+        raise ToolError(OFFLINE_MESSAGE)
     url = address.rstrip("/") + "/search?" + urllib.parse.urlencode(
         {"q": query, "format": "json", "safesearch": "0"})
     req = urllib.request.Request(url, headers={"User-Agent": "OpenKatzeAI", "Accept": "application/json",
@@ -1137,6 +1155,45 @@ def conversation_delete(cid):
             pass
 
 
+def conversations_delete_all():
+    """Deletes every conversation and its previous version. Returns how many conversations there were."""
+    count = 0
+    with _store_lock:
+        if os.path.isdir(CONVERSATIONS_DIR):
+            for name in os.listdir(CONVERSATIONS_DIR):
+                path = os.path.join(CONVERSATIONS_DIR, name)
+                if not os.path.isfile(path) or os.path.islink(path):
+                    continue
+                if name.endswith(".json") and not name.startswith("."):
+                    count += 1
+                if name.endswith((".json", ".json.bak")) or name.startswith(".okai-"):
+                    os.unlink(path)
+    return count
+
+
+def auto_backups_delete_all():
+    folder = os.path.join(STATE_DIR, "backups")
+    removed = 0
+    if os.path.isdir(folder):
+        for name in os.listdir(folder):
+            if AUTO_BACKUP_NAME.match(name) or name.endswith(".json.gz.tmp"):
+                os.unlink(os.path.join(folder, name))
+                removed += 1
+    return removed
+
+
+def delete_all_data():
+    """"Delete all my data": conversations, memory, automatic backups, the network list and the settings on disk.
+    The program, its sign-in secret and the models are not touched (models are deleted by the page if asked)."""
+    result = {"conversations": conversations_delete_all(), "backups": auto_backups_delete_all()}
+    for path in (MEMORY_FILE, os.path.join(STATE_DIR, "network.log"), settings_copy_path()):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+    return result
+
+
 def backup_create():
     """Everything in one object: all conversations and the memory. The page adds its settings."""
     return {"app": "OpenKatzeAI", "backup_version": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1357,6 +1414,8 @@ class Handler(SimpleHTTPRequestHandler):
             body = self._body() or None
         except ToolError as e:
             return self._json(413, {"error": str(e)})
+        if self.path.startswith("/api/pull") and offline():
+            return self._json(403, {"error": OFFLINE_MESSAGE})
         if self.path.startswith("/api/pull"):
             try:
                 model = json.loads(body or b"{}").get("model") or json.loads(body or b"{}").get("name") or "?"
@@ -1412,6 +1471,13 @@ class Handler(SimpleHTTPRequestHandler):
         q = urllib.parse.parse_qs(url.query)
         if url.path == "/app/network":
             return self._json(200, {"entries": net_log_read()})
+        if url.path == "/app/settings":
+            try:
+                with open(settings_copy_path(), encoding="utf-8") as f:
+                    saved = json.load(f)
+            except (OSError, ValueError):
+                saved = None
+            return self._json(200, {"settings": saved if isinstance(saved, dict) else None})
         if url.path == "/app/version":
             return self._json(200, app_version())
         if url.path == "/app/gpu":
@@ -1471,7 +1537,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if name == "run_command":
                     # Only "Fully free" runs commands without the sandbox; anything else (or nothing) means sandbox.
                     args["_sandbox"] = req.get("mode") != "free"
-                    args["_network"] = req.get("commandNetwork") is True
+                    args["_network"] = req.get("commandNetwork") is True and not offline()
                 base = workdir(req.get("folder")) if name in FOLDER_TOOLS else None
                 return self._json(200, {"result": TOOLS[name](base, args)})
             except ToolError as e:
@@ -1494,7 +1560,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == "/app/stop":
             return self._json(200, {"stopped": stop_commands()})
         if self.path == "/app/settings":
-            # A copy of the page's settings, so automatic backups include them.
+            # The settings (the page reads them back at start, so every browser has the same ones).
             try:
                 settings = json.loads(self._body() or b"{}")
                 if not isinstance(settings, dict):
@@ -1516,6 +1582,20 @@ class Handler(SimpleHTTPRequestHandler):
             except (ToolError, ValueError, AttributeError) as e:
                 return self._json(400, {"error": str(e) or "Invalid request."})
             result["settings"] = data.get("settings") if isinstance(data.get("settings"), dict) else None
+            return self._json(200, result)
+        if self.path == "/app/delete-all-conversations":
+            # Closes and deletes every conversation; also out of the graphics card, where the last one is cached.
+            try:
+                req = json.loads(self._body() or b"{}")
+            except (ValueError, ToolError):
+                req = {}
+            result = {"conversations": conversations_delete_all(), "unloaded": unload_models()}
+            if req.get("backups") is True:
+                result["backups"] = auto_backups_delete_all()
+            return self._json(200, result)
+        if self.path == "/app/delete-all-data":
+            result = delete_all_data()
+            result["unloaded"] = unload_models()
             return self._json(200, result)
         if self.path == "/app/quit":
             # "Stop OpenKatzeAI" in the app: free the graphics card, stop commands and SearXNG, then exit.
@@ -1720,63 +1800,66 @@ def self_check(quick=False):
 
     # --- web search
     print()
-    local_ok = False
-    if LocalSearch.installed():
-        started_here = False
-        if not LocalSearch.reachable() and not quick:
-            print("       Starting the local search engine (SearXNG) for a test...", flush=True)
-            LocalSearch.start()
-            started_here = True
-            for _ in range(60):
-                if LocalSearch.reachable():
-                    break
-                time.sleep(0.5)
-        if LocalSearch.reachable():
-            try:
-                n = len(search_searxng("open source", LocalSearch.URL))
-                local_ok = n > 0
-                report("ok" if n else "warn", f"Local search engine (SearXNG) works · {n} results" if n else
-                       "Local search engine (SearXNG) runs, but found no results",
-                       "" if n else "SearXNG runs, but found nothing: is there an internet connection? Its log: "
-                       + os.path.join(STATE_DIR, "searxng.log"))
-            except ToolError as e:
-                report("warn", f"Local search engine (SearXNG): {e}")
-        elif quick:
-            report("info", "Local search engine (SearXNG) is installed; it starts together with OpenKatzeAI.")
-        else:
-            report("fail", "The local search engine (SearXNG) does not start.",
-                   "Its log: " + os.path.join(STATE_DIR, "searxng.log") + "  · Reinstall with: bash install-search.sh")
-        if started_here:
-            LocalSearch.stop()
+    if offline():
+        report("info", "Offline mode is on (Settings), so the internet and search tests are skipped.")
     else:
-        report("info", "No local search engine installed (optional, more reliable): bash install-search.sh")
-    if not quick:
-        working, reasons = [], []
-        for name, function in ENGINES:
-            try:
-                found = relevant("open source", function("open source"))
-                if found:
-                    working.append(name)
-                else:
-                    reasons.append(f"{name}: no results recognised (the site may have changed)")
-            except Blocked as e:
-                reasons.append(f"{name}: {e}")
-            except ToolError as e:
-                reasons.append(f"{name}: {'no connection' if 'No internet' in str(e) else e}")
-            except Exception as e:
-                reasons.append(f"{name}: {type(e).__name__}: {e}")
-        if working:
-            report("ok", "Built-in search works via " + ", ".join(working))
-        else:
-            report("info" if local_ok else "warn", "The built-in search engines did not answer:")
-            for r in reasons:
-                print("         " + r)
-            if local_ok:
-                print("       -> No problem: your own search engine (SearXNG) is used for web searches.")
-            elif all("no connection" in r for r in reasons):
-                print("       -> No internet connection? Then this is fine: OpenKatzeAI works offline, only web search is unavailable.")
+        local_ok = False
+        if LocalSearch.installed():
+            started_here = False
+            if not LocalSearch.reachable() and not quick:
+                print("       Starting the local search engine (SearXNG) for a test...", flush=True)
+                LocalSearch.start()
+                started_here = True
+                for _ in range(60):
+                    if LocalSearch.reachable():
+                        break
+                    time.sleep(0.5)
+            if LocalSearch.reachable():
+                try:
+                    n = len(search_searxng("open source", LocalSearch.URL))
+                    local_ok = n > 0
+                    report("ok" if n else "warn", f"Local search engine (SearXNG) works · {n} results" if n else
+                           "Local search engine (SearXNG) runs, but found no results",
+                           "" if n else "SearXNG runs, but found nothing: is there an internet connection? Its log: "
+                           + os.path.join(STATE_DIR, "searxng.log"))
+                except ToolError as e:
+                    report("warn", f"Local search engine (SearXNG): {e}")
+            elif quick:
+                report("info", "Local search engine (SearXNG) is installed; it starts together with OpenKatzeAI.")
             else:
-                print("       -> Install your own search engine for reliable search: bash install-search.sh")
+                report("fail", "The local search engine (SearXNG) does not start.",
+                       "Its log: " + os.path.join(STATE_DIR, "searxng.log") + "  · Reinstall with: bash install-search.sh")
+            if started_here:
+                LocalSearch.stop()
+        else:
+            report("info", "No local search engine installed (optional, more reliable): bash install-search.sh")
+        if not quick:
+            working, reasons = [], []
+            for name, function in ENGINES:
+                try:
+                    found = relevant("open source", function("open source"))
+                    if found:
+                        working.append(name)
+                    else:
+                        reasons.append(f"{name}: no results recognised (the site may have changed)")
+                except Blocked as e:
+                    reasons.append(f"{name}: {e}")
+                except ToolError as e:
+                    reasons.append(f"{name}: {'no connection' if 'No internet' in str(e) else e}")
+                except Exception as e:
+                    reasons.append(f"{name}: {type(e).__name__}: {e}")
+            if working:
+                report("ok", "Built-in search works via " + ", ".join(working))
+            else:
+                report("info" if local_ok else "warn", "The built-in search engines did not answer:")
+                for r in reasons:
+                    print("         " + r)
+                if local_ok:
+                    print("       -> No problem: your own search engine (SearXNG) is used for web searches.")
+                elif all("no connection" in r for r in reasons):
+                    print("       -> No internet connection? Then this is fine: OpenKatzeAI works offline, only web search is unavailable.")
+                else:
+                    print("       -> Install your own search engine for reliable search: bash install-search.sh")
 
     # --- OpenKatzeAI itself
     try:

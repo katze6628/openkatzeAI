@@ -113,6 +113,9 @@ update() {
   if ! command -v git >/dev/null 2>&1; then
     say "git is needed to update. Install it with: sudo apt install git"; exit 1
   fi
+  if grep -qs '"offline": true' "$STATE/settings.json"; then
+    say "OpenKatzeAI is in offline mode, so it does not go on the internet to update. Switch off Offline mode in Settings first."; exit 1
+  fi
   running && was_running=1
   if [ -d .git ]; then
     no_own_changes

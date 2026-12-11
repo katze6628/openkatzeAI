@@ -553,3 +553,56 @@ class VersionAndGpu(unittest.TestCase):
             self.assertEqual(s.gpu_memory(), {"total": 100, "used": 40, "source": "test"})
         finally:
             del os.environ["OPENKATZEAI_FAKE_VRAM"]
+
+
+class OfflineAndDeleting(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.saved = (s.MEMORY_FILE, s.CONVERSATIONS_DIR, s.STATE_DIR)
+        s.MEMORY_FILE = os.path.join(self.dir, "memory.md")
+        s.CONVERSATIONS_DIR = os.path.join(self.dir, "conversations")
+        s.STATE_DIR = os.path.join(self.dir, "state")
+        os.makedirs(s.STATE_DIR)
+
+    def tearDown(self):
+        s.MEMORY_FILE, s.CONVERSATIONS_DIR, s.STATE_DIR = self.saved
+        shutil.rmtree(self.dir)
+
+    def set_offline(self, on):
+        with open(s.settings_copy_path(), "w") as f:
+            json.dump({"offline": on, "lang": "Dutch"}, f)
+
+    def test_offline_blocks_web_and_search(self):
+        self.set_offline(True)
+        self.assertTrue(s.offline())
+        for call in (lambda: s.fetch("https://example.org/"), lambda: s.search_searxng("x", "http://127.0.0.1:8888")):
+            with self.assertRaises(s.ToolError) as e:
+                call()
+            self.assertIn("offline mode", str(e.exception))
+        self.assertEqual(s.net_log_read(), [])              # nothing was sent, so nothing listed
+
+    def test_online_by_default(self):
+        self.assertFalse(s.offline())                       # no settings yet
+        self.set_offline(False)
+        self.assertFalse(s.offline())
+
+    def test_delete_all_conversations(self):
+        for cid in ("a", "b"):
+            s.conversation_write({"id": cid, "messages": []})
+            s.conversation_write({"id": cid, "messages": []})   # also makes the previous version
+        self.assertEqual(s.conversations_delete_all(), 2)
+        self.assertEqual(os.listdir(s.CONVERSATIONS_DIR), [])
+        self.assertEqual(s.conversation_list(), [])
+
+    def test_delete_all_data(self):
+        s.conversation_write({"id": "a", "messages": [{"role": "user", "content": "x"}]})
+        s.memory_write("- fact\n")
+        self.set_offline(False)
+        s.net_log("test", "x")
+        s.auto_backup(force=True)
+        result = s.delete_all_data()
+        self.assertEqual(result, {"conversations": 1, "backups": 1})
+        for path in (s.MEMORY_FILE, s.settings_copy_path(), os.path.join(s.STATE_DIR, "network.log")):
+            self.assertFalse(os.path.exists(path), path)
+        self.assertEqual(s.auto_backups(), [])
+        self.assertIsNone(s.auto_backup())                  # nothing left to back up
