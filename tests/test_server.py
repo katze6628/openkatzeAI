@@ -2,6 +2,7 @@
 
 Run from the project folder:   python3 -m unittest discover -s tests -v
 """
+import json
 import os
 import shutil
 import sys
@@ -454,3 +455,101 @@ class WriteInParts(unittest.TestCase):
             self.assertEqual(open(os.path.join(d, "a.py")).read(), "replaced\n")
         finally:
             shutil.rmtree(d)
+
+
+class AutoBackupAndPreviousVersion(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.saved = (s.MEMORY_FILE, s.CONVERSATIONS_DIR, s.STATE_DIR)
+        s.MEMORY_FILE = os.path.join(self.dir, "memory.md")
+        s.CONVERSATIONS_DIR = os.path.join(self.dir, "conversations")
+        s.STATE_DIR = os.path.join(self.dir, "state")
+
+    def tearDown(self):
+        s.MEMORY_FILE, s.CONVERSATIONS_DIR, s.STATE_DIR = self.saved
+        shutil.rmtree(self.dir)
+
+    def conv(self, cid="abc", text="hello", updated=1):
+        return {"id": cid, "title": "T", "updated": updated, "messages": [{"role": "user", "content": text}]}
+
+    def test_previous_version_is_used_when_the_file_is_damaged(self):
+        s.conversation_write(self.conv(text="first"))
+        s.conversation_write(self.conv(text="second"))
+        path = os.path.join(s.CONVERSATIONS_DIR, "abc.json")
+        self.assertEqual(os.stat(os.path.join(s.CONVERSATIONS_DIR, ".abc.json.bak")).st_mode & 0o777, 0o600)
+        with open(path, "w") as f:
+            f.write('{"id": "abc", "messages": [')          # damaged (cut off)
+        self.assertEqual(s.conversation_read("abc")["messages"][0]["content"], "first")
+        self.assertEqual([c["id"] for c in s.conversation_list()], ["abc"])
+        # saving again must not throw away the good previous version for the damaged file
+        s.conversation_write(self.conv(text="third"))
+        with open(os.path.join(s.CONVERSATIONS_DIR, ".abc.json.bak")) as f:
+            self.assertIn("first", f.read())
+
+    def test_previous_version_when_the_file_is_missing(self):
+        s.conversation_write(self.conv(text="first"))
+        s.conversation_write(self.conv(text="second"))
+        os.unlink(os.path.join(s.CONVERSATIONS_DIR, "abc.json"))
+        self.assertEqual(s.conversation_read("abc")["messages"][0]["content"], "first")
+
+    def test_delete_removes_both(self):
+        s.conversation_write(self.conv())
+        s.conversation_write(self.conv())
+        s.conversation_delete("abc")
+        self.assertEqual(os.listdir(s.CONVERSATIONS_DIR), [])
+        with self.assertRaises(s.ToolError):
+            s.conversation_read("abc")
+
+    def test_nothing_to_back_up_yet(self):
+        self.assertIsNone(s.auto_backup())
+
+    def test_daily_backup_private_and_restorable(self):
+        s.conversation_write(self.conv())
+        s.memory_write("- a fact\n")
+        os.makedirs(s.STATE_DIR)
+        with open(s.settings_copy_path(), "w") as f:
+            json.dump({"model": "m1"}, f)
+        name = s.auto_backup()
+        self.assertTrue(name)
+        path = os.path.join(s.STATE_DIR, "backups", name)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.dirname(path)).st_mode & 0o777, 0o700)
+        self.assertIsNone(s.auto_backup())                   # not twice on the same day
+        data = s.auto_backup_read(name)
+        self.assertEqual(data["settings"], {"model": "m1"})
+        s.conversation_delete("abc")
+        r = s.backup_restore(data)
+        self.assertEqual(r["added"], 1)
+        self.assertEqual(s.conversation_read("abc")["title"], "T")
+
+    def test_keeps_the_newest_seven(self):
+        s.conversation_write(self.conv())
+        folder = os.path.join(s.STATE_DIR, "backups")
+        os.makedirs(folder)
+        for day in range(1, 10):
+            open(os.path.join(folder, f"auto-2026-01-{day:02d}-1200.json.gz"), "w").close()
+        s.auto_backup(force=True)
+        names = sorted(os.listdir(folder))
+        self.assertEqual(len(names), 7)
+        self.assertNotIn("auto-2026-01-01-1200.json.gz", names)
+
+    def test_only_its_own_backup_names(self):
+        for bad in ("../secret", "auto-x.json.gz", "", None):
+            with self.assertRaises(s.ToolError):
+                s.auto_backup_read(bad)
+
+
+class VersionAndGpu(unittest.TestCase):
+    def test_version_and_notes(self):
+        v = s.app_version()
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "VERSION")) as f:
+            self.assertEqual(v["version"], f.read().strip())
+        self.assertTrue(v["notes"])
+        self.assertNotIn("## ", v["notes"])                  # only this version's section
+
+    def test_fake_vram_for_tests(self):
+        os.environ["OPENKATZEAI_FAKE_VRAM"] = "100,40"
+        try:
+            self.assertEqual(s.gpu_memory(), {"total": 100, "used": 40, "source": "test"})
+        finally:
+            del os.environ["OPENKATZEAI_FAKE_VRAM"]

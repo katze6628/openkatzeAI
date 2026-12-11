@@ -25,7 +25,9 @@ limit what you yourself can do):
 Linux only. Uses only the Python standard library.
 """
 import html
+import glob
 import grp
+import gzip
 import http.client
 import io
 import ipaddress
@@ -1036,16 +1038,41 @@ def _conversation_path(cid):
     return os.path.join(CONVERSATIONS_DIR, cid + ".json")
 
 
+def _previous_path(path):
+    """The previous version of a conversation file: conversations/.<id>.json.bak (hidden)."""
+    folder, name = os.path.split(path)
+    return os.path.join(folder, "." + name + ".bak")
+
+
+def _load_conversation(path):
+    """Reads a conversation file. If it is missing or damaged, the previous version is used instead."""
+    for p in (path, _previous_path(path)):
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                if p != path:
+                    print(f"{os.path.basename(path)} was damaged or missing; using its previous version.", file=sys.stderr)
+                return data
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def _all_conversations():
     if not os.path.isdir(CONVERSATIONS_DIR):
         return
+    ids = set()
     for name in os.listdir(CONVERSATIONS_DIR):
-        if name.endswith(".json"):
-            try:
-                with open(os.path.join(CONVERSATIONS_DIR, name), encoding="utf-8") as f:
-                    yield json.load(f)
-            except (OSError, ValueError):
-                continue
+        if name.endswith(".json") and not name.startswith("."):
+            ids.add(name[:-5])
+        elif name.startswith(".") and name.endswith(".json.bak"):    # only the previous version is left
+            ids.add(name[1:-9])
+    for cid in sorted(ids):
+        if VALID_ID.match(cid):
+            c = _load_conversation(os.path.join(CONVERSATIONS_DIR, cid + ".json"))
+            if c is not None:
+                yield c
 
 
 def conversation_list():
@@ -1079,31 +1106,115 @@ def conversation_search(query):
 
 
 def conversation_read(cid):
-    try:
-        with open(_conversation_path(cid), encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
+    c = _load_conversation(_conversation_path(cid))
+    if c is None:
         raise ToolError("Conversation not found.")
+    return c
 
 
 def conversation_write(c):
     path = _conversation_path(str(c.get("id", "")))
     with _store_lock:
         private_dir(CONVERSATIONS_DIR)
+        # Keep the previous version (a rename, so it costs nothing). If the new file is ever damaged,
+        # the conversation is read from the previous version instead of being lost.
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    json.load(f)
+                os.replace(path, _previous_path(path))
+            except (OSError, ValueError):
+                pass        # do not let a damaged file overwrite a good previous version
         safe_write(path, json.dumps(c, ensure_ascii=False), private=True)
 
 
 def conversation_delete(cid):
-    try:
-        os.unlink(_conversation_path(cid))
-    except FileNotFoundError:
-        pass
+    path = _conversation_path(cid)
+    for p in (path, _previous_path(path)):
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
 
 
 def backup_create():
     """Everything in one object: all conversations and the memory. The page adds its settings."""
     return {"app": "OpenKatzeAI", "backup_version": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "memory": memory_read(), "conversations": sorted(_all_conversations(), key=lambda c: c.get("updated") or 0)}
+
+
+AUTO_BACKUP_KEEP = 7
+AUTO_BACKUP_EVERY = 20 * 3600        # once a day (a little less, so the time of day does not drift)
+AUTO_BACKUP_NAME = re.compile(r"^auto-\d{4}-\d{2}-\d{2}-\d{4}(\d{2})?\.json\.gz$")
+
+
+def settings_copy_path():
+    return os.path.join(STATE_DIR, "settings.json")
+
+
+def auto_backups():
+    """The automatic backups, newest first."""
+    folder = os.path.join(STATE_DIR, "backups")
+    try:
+        names = [n for n in os.listdir(folder) if AUTO_BACKUP_NAME.match(n)]
+    except FileNotFoundError:
+        return []
+    out = []
+    for n in sorted(names, reverse=True):
+        st = os.stat(os.path.join(folder, n))
+        out.append({"name": n, "size": st.st_size, "created": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))})
+    return out
+
+
+def auto_backup(force=False):
+    """Writes a backup of all conversations, the memory and the settings to STATE_DIR/backups (only you can read
+    it), at most once a day unless forced, and keeps the newest AUTO_BACKUP_KEEP. Returns the new name or None."""
+    folder = private_dir(os.path.join(STATE_DIR, "backups"))
+    existing = auto_backups()
+    if not force and existing and time.time() - os.path.getmtime(os.path.join(folder, existing[0]["name"])) < AUTO_BACKUP_EVERY:
+        return None
+    data = backup_create()
+    if not data["conversations"] and not data["memory"].strip():
+        return None                                  # nothing to keep yet
+    try:
+        with open(settings_copy_path(), encoding="utf-8") as f:
+            data["settings"] = json.load(f)
+    except (OSError, ValueError):
+        pass
+    name = time.strftime("auto-%Y-%m-%d-%H%M%S.json.gz")
+    target = os.path.join(folder, name)
+    tmp = target + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as f:
+        f.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    os.replace(tmp, target)
+    for old in auto_backups()[AUTO_BACKUP_KEEP:]:
+        try:
+            os.unlink(os.path.join(folder, old["name"]))
+        except OSError:
+            pass
+    return name
+
+
+def auto_backup_read(name):
+    if not AUTO_BACKUP_NAME.match(str(name or "")):
+        raise ToolError("Unknown backup.")
+    try:
+        with gzip.open(os.path.join(STATE_DIR, "backups", name), "rb") as f:
+            return json.loads(f.read().decode("utf-8"))
+    except FileNotFoundError:
+        raise ToolError("Backup not found.")
+    except (OSError, ValueError, EOFError):
+        raise ToolError("This backup is damaged.")
+
+
+def auto_backup_loop():
+    while True:
+        try:
+            auto_backup()
+        except Exception as e:          # never let the backup thread die; try again next hour
+            print("Automatic backup failed:", e, file=sys.stderr)
+        time.sleep(3600)
 
 
 def backup_restore(data):
@@ -1301,6 +1412,12 @@ class Handler(SimpleHTTPRequestHandler):
         q = urllib.parse.parse_qs(url.query)
         if url.path == "/app/network":
             return self._json(200, {"entries": net_log_read()})
+        if url.path == "/app/version":
+            return self._json(200, app_version())
+        if url.path == "/app/gpu":
+            return self._json(200, {"gpu": gpu_memory()})
+        if url.path == "/app/backups":
+            return self._json(200, {"backups": auto_backups()})
         if url.path == "/app/browse":
             return self._json(200, browse(q.get("path", [""])[0]))
         if url.path == "/app/memory":
@@ -1376,6 +1493,30 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(400, {"error": str(e)})
         if self.path == "/app/stop":
             return self._json(200, {"stopped": stop_commands()})
+        if self.path == "/app/settings":
+            # A copy of the page's settings, so automatic backups include them.
+            try:
+                settings = json.loads(self._body() or b"{}")
+                if not isinstance(settings, dict):
+                    raise ValueError
+                private_dir(STATE_DIR)
+                safe_write(settings_copy_path(), json.dumps(settings, ensure_ascii=False), private=True)
+            except (ValueError, ToolError):
+                return self._json(400, {"error": "Invalid settings."})
+            return self._json(200, {"ok": True})
+        if self.path == "/app/backups/now":
+            try:
+                return self._json(200, {"name": auto_backup(force=True)})
+            except OSError as e:
+                return self._json(500, {"error": f"Backup failed: {e}"})
+        if self.path == "/app/backups/restore":
+            try:
+                data = auto_backup_read(json.loads(self._body() or b"{}").get("name"))
+                result = backup_restore(data)
+            except (ToolError, ValueError, AttributeError) as e:
+                return self._json(400, {"error": str(e) or "Invalid request."})
+            result["settings"] = data.get("settings") if isinstance(data.get("settings"), dict) else None
+            return self._json(200, result)
         if self.path == "/app/quit":
             # "Stop OpenKatzeAI" in the app: free the graphics card, stop commands and SearXNG, then exit.
             unloaded = unload_models()
@@ -1443,6 +1584,7 @@ def self_check(quick=False):
             print("       ->", fix, flush=True)
 
     print("OpenKatzeAI self-check\n")
+    report("info", f"OpenKatzeAI version {app_version()['version'] or 'unknown'}")
 
     # --- the computer
     linux = sys.platform.startswith("linux")
@@ -1668,6 +1810,57 @@ def test_search(query):
             print(f"[ERROR] {name}: {e}")
 
 
+def app_version():
+    """The version (from the VERSION file) and its notes from CHANGELOG.md (the "## <version>" section)."""
+    try:
+        with open(os.path.join(APP_DIR, "VERSION"), encoding="utf-8") as f:
+            version = f.read().strip()
+    except OSError:
+        return {"version": "", "notes": ""}
+    notes = ""
+    try:
+        with open(os.path.join(APP_DIR, "CHANGELOG.md"), encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r"^## " + re.escape(version) + r"\b[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+        notes = m.group(1).strip() if m else ""
+    except OSError:
+        pass
+    return {"version": version, "notes": notes}
+
+
+def gpu_memory():
+    """Total and used video memory of the biggest graphics card, in bytes, or None if unknown.
+    AMD: read from the kernel driver (no extra program). NVIDIA: nvidia-smi."""
+    fake = os.environ.get("OPENKATZEAI_FAKE_VRAM")          # for the tests: "total,used"
+    if fake:
+        total, used = (int(x) for x in fake.split(","))
+        return {"total": total, "used": used, "source": "test"}
+    best = None
+    for dev in glob.glob("/sys/class/drm/card*/device"):
+        try:
+            with open(os.path.join(dev, "mem_info_vram_total")) as f:
+                total = int(f.read())
+            with open(os.path.join(dev, "mem_info_vram_used")) as f:
+                used = int(f.read())
+        except (OSError, ValueError):
+            continue
+        if total > 1 << 30 and (best is None or total > best["total"]):     # skip tiny built-in graphics
+            best = {"total": total, "used": used, "source": "amdgpu"}
+    if best:
+        return best
+    if shutil.which("nvidia-smi"):
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            rows = [[int(x) * 1024 * 1024 for x in line.split(",")] for line in out.strip().splitlines() if "," in line]
+            if rows:
+                total, used = max(rows)
+                return {"total": total, "used": used, "source": "nvidia"}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 def unload_models():
     """Takes every loaded model out of the graphics card's memory (Ollama itself keeps running)."""
     names = []
@@ -1702,6 +1895,7 @@ def main():
         return
     launch = load_secret()
     protect_private_files()
+    threading.Thread(target=auto_backup_loop, daemon=True).start()     # daily backup of conversations and memory
     print(f"OpenKatzeAI is running at {url}")
     # "./start.sh --stop" sends SIGTERM: stop the same clean way as Ctrl+C.
     def on_terminate(*_):

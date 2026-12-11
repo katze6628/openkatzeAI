@@ -89,7 +89,7 @@ what ChatGPT and Claude typically offer.
 | Continue a cut-off answer | ❌ | The user has to type "continue". |
 | Multiple local models | ✅ | Model picker, switching, per-conversation model. |
 | Model-specific settings | 🟡 | Only "Think" is per model. Context size, temperature and instructions are global. |
-| Automatic best context size for the graphics card | ❌ | The app knows when a model does not fit, but does not choose a size for you. |
+| Automatic best context size for the graphics card | ✅ | *Automatic* (default): free video memory, model size and KV bytes per token (full-attention layers only); halved once if the model still does not fit. |
 
 ### 3.2 Memory
 
@@ -184,7 +184,7 @@ what ChatGPT and Claude typically offer.
 | No telemetry | ✅ | None in OpenKatzeAI. |
 | No hidden external calls from the page | ✅ | Enforced by the Content-Security-Policy. |
 | Clear network activity monitoring | ✅ | Settings → Network activity: every outgoing connection with time, reason and destination. No live indicator yet. |
-| Local data management, export, deletion | 🟡 | Backup and per-conversation delete; no "delete all my data" or per-category export. |
+| Local data management, export, deletion | 🟡 | Backup (manual and automatic daily, last 7), a previous version of every conversation, per-conversation delete; no "delete all my data" or per-category export. |
 | Configurable network access | 🟡 | The Web switch per session; no global offline mode that also blocks downloads and updates. |
 | Disclosure whenever data leaves the computer | 🟡 | Visible as steps in the conversation, but not as a consistent indicator. |
 
@@ -230,7 +230,7 @@ Ranked from most to least serious, with the planned mitigation.
 | 6 | **Other users of the computer could use OpenKatzeAI** by loading the page from 127.0.0.1 (the token was in the page). | 🟢 Fixed (tested) | Sign-in through a private launch link from a `0600` file (key after `#`), traded for the secret, which the page keeps in its per-port browser storage and sends on every request. No cookie, because cookies are shared with every port of 127.0.0.1. Programs running as *you* can still read your files, as with any program. Phone access will need its own login (Phase 8). |
 | 7 | **Conversations and memory are stored unencrypted**, and were readable by other users. | 🟡 Low | Now private (`0600`/`0700`, existing files fixed at start). Recommend full-disk encryption (the Debian installer offers it); an "encrypt at rest" option is possible later. |
 | 8 | **`'unsafe-inline'` scripts in the Content-Security-Policy.** | 🟢 Fixed (tested) | Script moved to `web/app.js`; CSP is `script-src 'self'` with `base-uri 'none'`, `form-action 'none'`, `nosniff` and `no-referrer`. Inline *styles* remain allowed (only used for layout). |
-| 9 | **Supply chain.** `install.sh` runs Ollama's install script, `--update` pulls code from GitHub, and `install-search.sh` installs SearXNG's Python packages. | 🟡 Known | SearXNG is now pinned to a tested commit; updates and downloads appear in the network log. Later: signed release tags, pinned SearXNG Python packages. |
+| 9 | **Supply chain.** `install.sh` runs Ollama's install script, `--update` pulls code from GitHub, and `install-search.sh` installs SearXNG's Python packages. | 🟡 Known | SearXNG is now pinned to a tested commit; updates and downloads appear in the network log; since 1.0.0 `--update` installs tagged releases only (with `--rollback`). Later: signed release tags, pinned SearXNG Python packages. |
 | 10 | **Models from the internet.** GGUF files are data, not code, but a model can be trained to behave badly. | 🟡 Known | The recommended list only contains well-known publishers. |
 
 ## 6. Decisions by the maintainer
@@ -263,7 +263,7 @@ documentation. Effort: **S** = hours, **M** = a day, **L** = several days.
 | **Sources under answers** | Citations you can check are the core of trustworthy web answers. | Collect every URL from `web_search` and `fetch_url` in a turn and show them as a numbered list under the answer; ask the model to cite as [1], [2]. | S |
 | **Continue button** | Answers cut off by Stop or by length need retyping today. | Show "Continue" when `done_reason` is `length` or the answer was stopped; send a continuation request. | S |
 | **Model-specific settings and personalities** | Different models and tasks need different context sizes, temperatures and instructions. | Per model: context size, temperature, "Think". Personalities: named sets of instructions, chosen per conversation. | M |
-| **Automatic best context size** | Users should not have to guess what fits on the card. | After loading, use `size_vram` from `/api/ps` to step the context size down until 100 % is on the GPU, and remember it per model. | M |
+| **Automatic best context size** ✅ | Users should not have to guess what fits on the card. | Done in 1.0.0: computed from `/app/gpu` (amdgpu sysfs or nvidia-smi), the model size and its KV size per token; one automatic step down using `size_vram` from `/api/ps`, remembered per model. | M |
 | **Untrusted-content guard (risk 1, part a+b)** | Closes the most serious gap now, before the sandbox exists. | Mark tool results from the web and files as untrusted; require approval for commands after web content was read, also in Autonomous mode. | S |
 
 ### Phase 2 – Transparency and data control
@@ -273,7 +273,7 @@ documentation. Effort: **S** = hours, **M** = a day, **L** = several days.
 | **Network activity log** ✅ | "Clear network activity monitoring" and "explicit disclosure". | Done: the server records every outgoing request (search, page, model download, update) with time, reason and destination; Settings shows and clears it. Still to do: a small live indicator. | M |
 | **Offline mode** | "Configurable network access". | One switch that blocks all outgoing requests (search, pages, downloads, SearXNG), with a clear indicator. | S |
 | **Quieter SearXNG (risk 4)** ✅ | No third-party requests the user did not ask for. | Done, and pinned to a tested version. | S |
-| **Settings on disk** | Same settings in every browser, included in backups. | `settings.json` through the server; one-time migration from localStorage. | S |
+| **Settings on disk** 🟡 | Same settings in every browser, included in backups. | Partly done in 1.0.0: a copy is kept in `settings.json` for the automatic backups. Still to do: read them from there, so every browser has the same settings. | S |
 | **"Delete all my data" and per-category export** | Data ownership. | Settings → Data: export or delete conversations, memory, settings and the search engine separately, with a confirmation. | S |
 | **Split the page into modules (limitation 1)** 🟡 | Maintainability, and a stricter CSP. | Done: separate `app.js` and `style.css`, CSP `script-src 'self'`. Still to do: ES modules. | M |
 

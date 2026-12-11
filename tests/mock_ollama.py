@@ -12,7 +12,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 QWEN = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
 MODELS = {
-    QWEN: {"size": 16_600_000_000, "caps": ["completion", "tools", "thinking", "vision"], "ctx": 262144, "params": "27.8B", "quant": "Q4_K_M"},
+    QWEN: {"size": 16_600_000_000, "caps": ["completion", "tools", "thinking", "vision"], "ctx": 262144, "params": "27.8B", "quant": "Q4_K_M",
+           "info": {"x.block_count": 64, "x.attention.head_count": 24, "x.attention.head_count_kv": 4,
+                    "x.attention.key_length": 256, "x.attention.value_length": 256, "x.embedding_length": 5120}},
     # gemma4:12b pretends not to fit completely on the graphics card (70 % in video memory)
     "gemma4:12b": {"size": 8_000_000_000, "caps": ["completion", "tools", "vision"], "ctx": 262144, "params": "12B", "quant": "Q4_K_M", "vram": 0.7},
     "tiny:1b": {"size": 1_000_000_000, "caps": ["completion"], "ctx": 8192, "params": "1B", "quant": "Q8_0"},
@@ -84,7 +86,7 @@ class H(BaseHTTPRequestHandler):
             m = MODELS.get(name)
             if not m: return self._send(404, {"error": f"model '{name}' not found"})
             return self._send(200, {"capabilities": m["caps"], "details": {"parameter_size": m["params"], "quantization_level": m["quant"]},
-                                    "model_info": {"general.architecture": "x", "x.context_length": m["ctx"]}})
+                                    "model_info": dict({"general.architecture": "x", "x.context_length": m["ctx"]}, **m.get("info", {}))})
         if self.path == "/api/generate":
             if b.get("keep_alive") == 0:
                 LOADED.pop(name, None)

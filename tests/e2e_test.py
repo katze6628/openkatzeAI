@@ -50,7 +50,9 @@ open("/tmp/mock_log.jsonl", "w").close()
 mock = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_ollama.py"), str(MOCK)])
 STATE = "/tmp/okai_e2e_state"
 shutil.rmtree(STATE, ignore_errors=True)
-env = dict(os.environ, OPENKATZEAI_PORT=str(PORT), OLLAMA_PROXY_PORT=str(MOCK), XDG_STATE_HOME=STATE)
+# A 24 GB graphics card with 1 GB in use by the desktop (for the automatic conversation memory)
+env = dict(os.environ, OPENKATZEAI_PORT=str(PORT), OLLAMA_PROXY_PORT=str(MOCK), XDG_STATE_HOME=STATE,
+           OPENKATZEAI_FAKE_VRAM=f"{24 * 1024**3},{1_000_000_000}")
 srv = subprocess.Popen([sys.executable, os.path.join(APP, "server.py"), "--no-browser"], env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 time.sleep(1.2)
@@ -116,6 +118,7 @@ try:
           localStorage.setItem('lai.gesprekken', JSON.stringify([{id:'oldchat1', titel:'Oude chat', bijgewerkt: Date.now()-86400000*3,
              berichten:[{role:'user', content:'hallo oud'}, {role:'assistant', content:'**oud** antwoord'}]}]));
           localStorage.removeItem('okai.settings');
+          localStorage.setItem('okai.seenVersion', JSON.stringify('0.9.0'));   // as if just updated from 0.9.0
         }""")
         page.goto(LAUNCH)
         page.wait_for_function("() => !!localStorage.getItem('okai.token')", timeout=5000)
@@ -127,6 +130,13 @@ try:
         check("a browser that is not signed in sees 'open it with its icon'", "./start.sh" in other.inner_text("body"))
         other.close()
         page.wait_for_selector("#chatList .chat")
+        page.wait_for_selector("#newsDialog[open]", timeout=8000)
+        version = open(os.path.join(REPO, "VERSION")).read().strip()
+        check("after an update the app shows what is new, once", version in page.inner_text("#newsTitle")
+              and "rollback" in page.inner_text("#newsDialog"), page.inner_text("#newsDialog")[:200])
+        page.screenshot(path=f"{SHOTS}/00_whats_new.png")
+        page.click("#newsDialog [data-close]")
+        check("the version is remembered", page.evaluate("() => JSON.parse(localStorage.getItem('okai.seenVersion'))") == version)
         page.wait_for_timeout(600)
         check("old conversation migrated to disk", os.path.exists(os.path.join(APP, "conversations", "oldchat1.json")))
         cf = os.path.join(APP, "conversations", "oldchat1.json")
@@ -141,6 +151,11 @@ try:
               any(e.get("path") == "/api/generate" and e["body"].get("model") == "gemma4:12b" for e in log_entries()))
         page.wait_for_function("() => document.querySelector('#toast').textContent.includes('does not fit completely')", timeout=5000)
         check("warning when a model does not fit on the graphics card", "70%" in page.inner_text("#toast"))
+        check("automatic size is halved once when the model did not fit",
+              page.evaluate("() => JSON.parse(localStorage.getItem('okai.ctxCap') || '{}')['gemma4:12b']") == 8192)
+        check("the model is reloaded with the smaller size",
+              any(e.get("path") == "/api/generate" and e["body"].get("model") == "gemma4:12b"
+                  and (e["body"].get("options") or {}).get("num_ctx") == 8192 for e in log_entries()))
         page.screenshot(path=f"{SHOTS}/01_start.png")
 
         # Model picker
@@ -153,7 +168,21 @@ try:
         page.wait_for_function("() => document.querySelector('#modelBtn .dot').classList.contains('on')", timeout=5000)
         check("switching loads the model (dot on)", True)
         gens = [e for e in log_entries() if e.get("path") == "/api/generate"]
-        check("preload sends num_ctx", any(e["body"].get("model") == QWEN and (e["body"].get("options") or {}).get("num_ctx") == 16384 for e in gens), str(gens)[:300])
+        auto = page.evaluate(f"() => numCtx({json.dumps(QWEN)})")
+        check("old 16K default became Automatic", page.evaluate("() => settings.ctx") == 0)
+        # 24 GB card, 16.6 GB model, ~140 KB per token -> about 36K-44K, in steps of 4K
+        check("automatic size fits the graphics card", 32768 <= auto <= 49152 and auto % 4096 == 0, str(auto))
+        kv = page.evaluate("""() => [
+          kvBytesPerToken({"a.block_count": 4, "a.attention.head_count": 8, "a.attention.head_count_kv": 2, "a.attention.key_length": 128}),
+          kvBytesPerToken({"a.block_count": 4, "a.attention.head_count_kv": 2, "a.attention.key_length": 128, "a.full_attention_interval": 4}),
+          kvBytesPerToken({"a.block_count": 4, "a.attention.head_count_kv": 2, "a.attention.key_length": 128,
+                           "a.attention.sliding_window_pattern": [true, true, true, false]}),
+          kvBytesPerToken({"a.block_count": 6, "a.attention.head_count_kv": 2, "a.attention.key_length": 128, "a.attention.sliding_window_pattern": 6}),
+          kvBytesPerToken({"a.block_count": 4, "a.attention.head_count": 8, "a.embedding_length": 1024}),
+          kvBytesPerToken({})]""")
+        # 4 layers x 2 heads x (128+128) x 1.07 = 2191; only 1 of 4 layers full = 548; no key_length or kv heads: 1024/8 = 128 per head, all 8 heads cache = 8765
+        check("memory per token: all layers, linear-attention and sliding-window models", kv == [2191, 548, 548, 548, 8765, 0], str(kv))
+        check("preload sends the automatic num_ctx", any(e["body"].get("model") == QWEN and (e["body"].get("options") or {}).get("num_ctx") == auto for e in gens), str(gens)[:300])
         check("think toggle visible for thinking model", page.is_visible("#thinkBtn"))
 
         # Send a message
@@ -170,7 +199,7 @@ try:
         check("memory is fixed per conversation (cache-friendly)", page.evaluate("() => typeof current.memory === 'string'"))
         chats = [e for e in log_entries() if e.get("path") == "/api/chat" and e["body"].get("stream", True)]
         last = chats[-1]["body"]
-        check("chat uses same num_ctx as preload", last["options"]["num_ctx"] == 16384)
+        check("chat uses same num_ctx as preload", last["options"]["num_ctx"] == auto)
         check("chat sends think=true", last.get("think") is True)
         check("system prompt asks for Dutch (migrated)", "Always reply in Dutch" in last["messages"][0]["content"])
         page.wait_for_function("() => document.querySelector('#chatList .chat.active div').textContent === 'Test title'", timeout=5000)
@@ -439,8 +468,24 @@ try:
         errors[:] = [e for e in errors if not e.startswith("Failed to load resource")] if all(not e.startswith("HTTP") for e in errors) else errors
         check("no JavaScript errors in the console", not errors, "; ".join(errors)[:400])
 
-        # Settings > Network activity lists what left the computer
+        # Settings > Backup: automatic backups can be made and restored
         page.click("#settingsBtn")
+        check("settings show the version", version in page.inner_text("#appVersion"))
+        bdir = os.path.join(STATE, "openkatzeai", "backups")
+        before = len(os.listdir(bdir)) if os.path.isdir(bdir) else 0      # one may already exist (made at start)
+        page.click("#autoBackupNow")
+        page.wait_for_function("() => document.querySelector('#autoBackupStatus').textContent.includes('Saved')", timeout=8000)
+        page.wait_for_function(f"() => document.querySelectorAll('#autoBackupList .bk').length === {before + 1}", timeout=5000)
+        backups = os.listdir(bdir)
+        check("an automatic backup is made and listed", len(backups) == before + 1 and page.locator("#autoBackupList .bk").count() == before + 1, str(backups))
+        settings_copy = json.load(open(os.path.join(STATE, "openkatzeai", "settings.json")))
+        check("the settings are copied to disk for the backups", settings_copy.get("lang") == "Dutch")
+        page.once("dialog", lambda d: d.dismiss())          # "also restore the settings?" -> no
+        page.click("#autoBackupList .bk button")
+        page.wait_for_function("() => document.querySelector('#autoBackupStatus').textContent.includes('Restored from')", timeout=8000)
+        check("an automatic backup can be restored", "unchanged" in page.inner_text("#autoBackupStatus"), page.inner_text("#autoBackupStatus"))
+
+        # Settings > Network activity lists what left the computer
         page.click("#netShow")
         page.wait_for_selector("#netList:not([hidden])", timeout=5000)
         net = page.inner_text("#netList")
