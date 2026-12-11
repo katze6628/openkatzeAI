@@ -791,7 +791,10 @@ class LocalSearch:
             return
         os.makedirs(STATE_DIR, exist_ok=True)
         env = dict(os.environ, SEARXNG_SETTINGS_PATH=os.path.join(cls.DIR, "settings.yml"))
-        log = open(os.path.join(STATE_DIR, "searxng.log"), "ab")
+        path = os.path.join(STATE_DIR, "searxng.log")
+        if os.path.exists(path) and os.path.getsize(path) > 5_000_000:      # keep the log small
+            os.replace(path, path + ".1")
+        log = open(path, "ab")
         try:
             cls.proc = subprocess.Popen([cls.python(), "-m", "searx.webapp"], cwd=os.path.join(cls.DIR, "src"),
                                         env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -1364,6 +1367,8 @@ class Handler(SimpleHTTPRequestHandler):
             except (OSError, ValueError):
                 saved = None
             return self._json(200, {"settings": saved if isinstance(saved, dict) else None})
+        if url.path == "/app/autostart":
+            return self._json(200, autostart())
         if url.path == "/app/version":
             return self._json(200, app_version())
         if url.path == "/app/gpu":
@@ -1483,6 +1488,12 @@ class Handler(SimpleHTTPRequestHandler):
             result = delete_all_data()
             result["unloaded"] = unload_models()
             return self._json(200, result)
+        if self.path == "/app/autostart":
+            try:
+                on = json.loads(self._body() or b"{}").get("on") is True
+            except (ValueError, ToolError, AttributeError):
+                return self._json(400, {"error": "Invalid request."})
+            return self._json(200, autostart(on))
         if self.path == "/app/quit":
             # "Stop OpenKatzeAI" in the app: free the graphics card, stop commands and SearXNG, then exit.
             unloaded = unload_models()
@@ -1827,6 +1838,9 @@ def self_check(quick=False, full=False, model=""):
                    "Install it with: bash install-search.sh   (or enter another SearXNG in Settings)")
 
     # --- OpenKatzeAI itself
+    if autostart()["available"]:
+        report("info", "Runs as a systemd user service (restarted after a crash) · start at login: "
+                       + ("on" if autostart()["on"] else "off") + " · messages: journalctl --user -u openkatzeai")
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/icon.svg", timeout=2):
             report("ok", f"OpenKatzeAI is running at http://127.0.0.1:{PORT}")
@@ -1861,6 +1875,22 @@ def app_version():
     except OSError:
         pass
     return {"version": version, "notes": notes}
+
+
+def autostart(on=None):
+    """Start OpenKatzeAI when you log in: the systemd user service that start.sh writes. on=None only asks.
+    Returns {"available": bool, "on": bool}."""
+    unit = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "systemd", "user", "openkatzeai.service")
+    if not shutil.which("systemctl") or not os.path.exists(unit):
+        return {"available": False, "on": False}
+    try:
+        if on is not None:
+            subprocess.run(["systemctl", "--user", "enable" if on else "disable", "--quiet", "openkatzeai"],
+                           capture_output=True, timeout=15, check=True)
+        state = subprocess.run(["systemctl", "--user", "is-enabled", "openkatzeai"], capture_output=True, text=True, timeout=15)
+        return {"available": True, "on": state.stdout.strip() == "enabled"}
+    except (OSError, subprocess.SubprocessError):
+        return {"available": False, "on": False}
 
 
 def gpu_memory():

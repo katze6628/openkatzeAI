@@ -3,6 +3,27 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.3.0 – 11 December 2026
+
+More stability and a simpler settings window.
+
+- **Restarts itself after a crash.** Where systemd is available, OpenKatzeAI
+  now runs as a systemd user service, which `start.sh` writes by itself. A
+  crash restarts it within seconds; *Stop OpenKatzeAI* in the app and
+  `./start.sh --stop` stop it for real. Its messages go to the journal
+  (`journalctl --user -u openkatzeai`), which keeps them small. Without systemd
+  it runs as before, with `server.log` kept below 5 MB; `searxng.log` too.
+- **Start at login** (optional): *Settings → Program*, or
+  `./start.sh --autostart on|off`. OpenKatzeAI then waits in the background;
+  the model is only loaded when you open the chat.
+- **A simpler settings window.** At the top is what you use every day: models,
+  reply language, conversation memory and your instructions. The rest is
+  folded: *Download more models*, *The model's memory*, *Privacy and
+  internet*, *Your data and backups*, and *Program*. When no model is installed
+  yet, the download part opens by itself.
+- `uninstall.sh` also removes the service, and `--check` shows whether it is
+  used and whether it starts at login.
+
 ## 1.2.0 – 11 December 2026
 
 Stability and simplicity.

@@ -122,11 +122,13 @@
     <h3>Installed models</h3>
     <div class="list" id="modelList"></div>
 
-    <h3>Recommended models</h3>
+    <details class="section" id="secDownload">
+      <summary>Download more models</summary>
+    <h4>Recommended models</h4>
     <p class="explain">All free and openly licensed (Apache 2.0) and chosen to fit a 24 GB graphics card. "Uncensored" (abliterated) versions have the built-in refusals removed. Downloading needs internet once.</p>
     <div class="list" id="catalog"></div>
 
-    <h3>Download any model</h3>
+    <h4>Download any model</h4>
     <p class="explain">Paste a name from ollama.com or a Hugging Face link (for example <code>hf.co/user/model-GGUF:Q4_K_M</code>).</p>
     <div class="row2">
       <input type="text" id="pullName" placeholder="hf.co/… or model name" spellcheck="false">
@@ -136,6 +138,7 @@
       <div class="bar"><div id="pullBar"></div></div>
       <div class="row2"><span class="explain" id="pullText" style="margin:0;flex:1"></span><button class="btn small" id="pullCancel">Cancel</button></div>
     </div>
+    </details>
 
     <h3>Answers</h3>
     <label class="field"><span>Reply language<small>The language the model answers in.</small></span>
@@ -156,26 +159,13 @@
         <option value="65536">Huge (64K)</option>
       </select></label>
 
-    <h3>Offline mode</h3>
-    <label class="field"><span>Offline mode<small>Nothing is sent to the internet: no web search, no web pages, no model downloads, no updates, and commands get no network. The server enforces this, not only this page. Only commands in Fully free (no sandbox) cannot be stopped.</small></span>
-      <input type="checkbox" id="optOffline"></label>
-
-    <h3>Commands</h3>
-    <p class="explain">In Ask first and Autonomous, commands run in a sandbox: they can only change the chosen folder, your home folder is hidden and the rest of the system is read-only. Fully free has no sandbox.</p>
-    <label class="field"><span>Commands may use the internet<small>For example to download packages (pip, npm, git clone). Off by default.</small></span>
-      <input type="checkbox" id="optCmdNet"></label>
-
-    <h3>Your instructions</h3>
+    <h4>Your instructions</h4>
     <p class="explain">Tell the model how to behave: who you are, how it should answer, a personality, rules. These instructions are added to every conversation and take priority.</p>
     <textarea id="optInstructions" spellcheck="false" placeholder="For example: I am a programmer from Amsterdam. Be brief and to the point. Call me by my first name, Katze."></textarea>
     <div class="explain" id="instructionsStatus" style="margin-top:4px"></div>
 
-    <h3>Web search</h3>
-    <p class="explain" id="searchStatus"></p>
-    <p class="explain">Web search goes through your own search engine, SearXNG (safe search off). To use another <a href="https://docs.searxng.org" target="_blank" rel="noopener noreferrer">SearXNG</a> instead, enter its address ('json' must be enabled under search.formats).</p>
-    <div class="row2"><input type="url" id="optSearxng" placeholder="Another SearXNG, for example http://192.168.1.5:8888" spellcheck="false"></div>
-
-    <h3>Memory</h3>
+    <details class="section" id="secMemory">
+      <summary>The model's memory</summary>
     <p class="explain">Facts the model remembered itself (for example new information from the web). Every new conversation starts with these. You can edit or clear them here.</p>
     <textarea id="memoryText" spellcheck="false"></textarea>
     <div class="row2" style="justify-content:flex-end;margin-top:8px">
@@ -183,18 +173,37 @@
       <button class="btn" id="memoryClear">Clear</button>
       <button class="btn primary" id="memorySave">Save</button>
     </div>
+    </details>
 
-    <h3>Your data</h3>
-    <p class="explain">Close and delete every conversation at once. They are also removed from the graphics card, where the last conversation is kept for speed.</p>
+    <details class="section" id="secPrivacy">
+      <summary>Privacy and internet</summary>
+    <h4>Offline mode</h4>
+    <label class="field"><span>Offline mode<small>Nothing is sent to the internet: no web search, no web pages, no model downloads, no updates, and commands get no network. The server enforces this, not only this page. Only commands in Fully free (no sandbox) cannot be stopped.</small></span>
+      <input type="checkbox" id="optOffline"></label>
+
+    <h4>Web search</h4>
+    <p class="explain" id="searchStatus"></p>
+    <p class="explain">Web search goes through your own search engine, SearXNG (safe search off). To use another <a href="https://docs.searxng.org" target="_blank" rel="noopener noreferrer">SearXNG</a> instead, enter its address ('json' must be enabled under search.formats).</p>
+    <div class="row2"><input type="url" id="optSearxng" placeholder="Another SearXNG, for example http://192.168.1.5:8888" spellcheck="false"></div>
+
+    <h4>Commands</h4>
+    <p class="explain">In Ask first and Autonomous, commands run in a sandbox: they can only change the chosen folder, your home folder is hidden and the rest of the system is read-only. Fully free has no sandbox.</p>
+    <label class="field"><span>Commands may use the internet<small>For example to download packages (pip, npm, git clone). Off by default.</small></span>
+      <input type="checkbox" id="optCmdNet"></label>
+
+    <h4>Network activity</h4>
+    <p class="explain">Everything OpenKatzeAI sends to the internet: web searches, web pages the model reads, model downloads and updates. Nothing else leaves your computer. The list is stored only on this computer.</p>
     <div class="row2">
-      <button class="btn danger" id="deleteChatsBtn">Delete all conversations</button>
-      <label class="inline"><input type="checkbox" id="deleteChatsBackups"> also from the automatic backups</label>
-      <span class="explain" id="deleteChatsStatus" style="margin:0;flex:1"></span>
+      <button class="btn" id="netShow">Show network activity</button>
+      <button class="btn" id="netClear">Clear the list</button>
+      <span class="explain" id="netStatus" style="margin:0;flex:1"></span>
     </div>
-    <p class="explain" style="margin-top:12px">Or remove everything OpenKatzeAI has stored about you, and start fresh.</p>
-    <div class="row2"><button class="btn danger" id="wipeBtn">Delete all my data…</button></div>
+    <pre id="netList" class="netlist" hidden></pre>
+    </details>
 
-    <h3>Backup</h3>
+    <details class="section" id="secData">
+      <summary>Your data and backups</summary>
+    <h4>Backup</h4>
     <p class="explain">Save all conversations, the memory and these settings in one file, for example on a USB stick. Restoring adds what is missing and updates what is newer; it never deletes anything.</p>
     <div class="row2">
       <button class="btn" id="backupBtn">Download a backup</button>
@@ -209,17 +218,24 @@
     </div>
     <div id="autoBackupList" class="backuplist"></div>
 
-    <h3>Network activity</h3>
-    <p class="explain">Everything OpenKatzeAI sends to the internet: web searches, web pages the model reads, model downloads and updates. Nothing else leaves your computer. The list is stored only on this computer.</p>
+    <h4>Your data</h4>
+    <p class="explain">Close and delete every conversation at once. They are also removed from the graphics card, where the last conversation is kept for speed.</p>
     <div class="row2">
-      <button class="btn" id="netShow">Show network activity</button>
-      <button class="btn" id="netClear">Clear the list</button>
-      <span class="explain" id="netStatus" style="margin:0;flex:1"></span>
+      <button class="btn danger" id="deleteChatsBtn">Delete all conversations</button>
+      <label class="inline"><input type="checkbox" id="deleteChatsBackups"> also from the automatic backups</label>
+      <span class="explain" id="deleteChatsStatus" style="margin:0;flex:1"></span>
     </div>
-    <pre id="netList" class="netlist" hidden></pre>
+    <p class="explain" style="margin-top:12px">Or remove everything OpenKatzeAI has stored about you, and start fresh.</p>
+    <div class="row2"><button class="btn danger" id="wipeBtn">Delete all my data…</button></div>
+    </details>
 
-    <h3>About</h3>
+    <details class="section" id="secProgram">
+      <summary>Program</summary>
+    <label class="field" id="autostartRow" hidden><span>Start OpenKatzeAI when I log in<small>It then runs in the background, ready to use; the model is only loaded when you open the chat.</small></span>
+      <input type="checkbox" id="optAutostart"></label>
     <p class="explain">OpenKatzeAI <span id="appVersion"></span> · free and open source · everything stays on your own computer. Conversations are stored in the <code>conversations</code> folder next to the program.</p>
+  
+    </details>
   </div>
 </dialog>
 
