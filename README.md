@@ -46,8 +46,9 @@ loaded from the internet.
 16. [How it works](#how-it-works)
 17. [Running the tests](#running-the-tests)
 18. [Project principles](#project-principles)
-19. [Changelog](#changelog)
-20. [License](#license)
+19. [Roadmap](#roadmap)
+20. [Changelog](#changelog)
+21. [License](#license)
 
 ---
 
@@ -547,6 +548,12 @@ slowly.
 5. **Free to use** – no content filters in the app; you are in control.
 6. **Plain** – black and white, no decoration, only what is really needed.
 7. **Linux only** – one platform, done well.
+
+## Roadmap
+
+What is planned next, how OpenKatzeAI compares with cloud assistants, the
+known limitations and the security and privacy risks are described in
+[ROADMAP.md](ROADMAP.md).
 
 ## Changelog
 
