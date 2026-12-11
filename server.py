@@ -719,7 +719,8 @@ FOLDER_TOOLS = {"list_files", "read_file", "search_files", "write_file", "edit_f
 def browse(path):
     """Lists sub-folders for the folder picker in the page."""
     path = os.path.realpath(os.path.expanduser(path or HOME))
-    if not os.path.isdir(path):
+    found = os.path.isdir(path)
+    if not found:
         path = HOME
     folders = []
     try:
@@ -731,7 +732,7 @@ def browse(path):
         pass
     folders.sort(key=str.lower)
     parent = os.path.dirname(path) if path != os.sep else None
-    return {"path": path, "parent": parent, "folders": folders, "home": HOME}
+    return {"path": path, "parent": parent, "folders": folders, "home": HOME, "found": found}
 
 
 # ---------------------------------------------------------------------------

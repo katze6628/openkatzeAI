@@ -59,6 +59,7 @@ header{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1
 .model-btn .caret{color:var(--muted);font-weight:400}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--border);flex:none}
 .dot.on{background:var(--accent)}
+.dot.partial{background:linear-gradient(90deg,var(--accent) 50%,var(--border) 50%)}
 .dot.loading{background:var(--muted);animation:pulse 1s infinite}
 @keyframes pulse{50%{opacity:.3}}
 .chip{display:inline-flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:6px 12px;font-size:14px;max-width:300px}
@@ -679,6 +680,21 @@ function numCtx(name = settings.model){
 }
 function thinkOn(name = settings.model){ return settings.think[name] !== false; }
 function isLoaded(name){ return loaded.some(m => m.name === name || m.model === name); }
+function gpuShare(name){
+  // Percentage of the loaded model that sits in video memory (from Ollama's /api/ps). null = not loaded.
+  const m = loaded.find(x => x.name === name || x.model === name);
+  if(!m || !m.size) return null;
+  return Math.min(100, Math.round((m.size_vram || 0) / m.size * 100));
+}
+const warnedFit = new Set();
+function warnIfNotOnGpu(){
+  for(const m of loaded){
+    const share = gpuShare(m.name), key = m.name + "@" + (m.context_length || "");
+    if(share === null || share >= 100 || warnedFit.has(key)) continue;
+    warnedFit.add(key);
+    toast(`${shortName(m.name)} does not fit completely on the graphics card: ${share}% is on the card, the rest runs on the processor, which is much slower. Choose a smaller conversation memory in Settings, or a smaller model.`, 12000);
+  }
+}
 
 async function loadModels(){
   try{
@@ -699,6 +715,7 @@ async function loadModels(){
 async function refreshLoaded(){
   try{ loaded = (await (await api("/api/ps")).json()).models || []; }catch{ loaded = []; }
   drawModelButton();
+  warnIfNotOnGpu();
 }
 
 function drawModelButton(){
@@ -706,9 +723,12 @@ function drawModelButton(){
   const name = settings.model;
   b.querySelector(".name").textContent = name ? shortName(name) : (models.length ? "Choose a model" : "No model installed");
   const dot = b.querySelector(".dot");
-  dot.className = "dot" + (loadingModel === name && name ? " loading" : isLoaded(name) ? " on" : "");
+  const share = gpuShare(name);
+  dot.className = "dot" + (loadingModel === name && name ? " loading" : share === null ? "" : share >= 100 ? " on" : " partial");
   b.title = !name ? "Choose a model" : loadingModel === name ? "Loading onto the graphics card…"
-    : isLoaded(name) ? "Loaded and ready" : "Not loaded yet: it is loaded with your next message";
+    : share === null ? "Not loaded yet: it is loaded with your next message"
+    : share >= 100 ? "Loaded and ready, completely on the graphics card"
+    : `Loaded, but only ${share}% fits on the graphics card; the rest runs on the processor (slow)`;
 }
 function modelLine(m){
   const i = modelInfo[m.name] || {};
@@ -725,9 +745,10 @@ function openModelMenu(anchor, onPick, title){
     if(title) items.push({head: title});
     if(!models.length) items.push({html: "<b>No models installed yet</b><small>Download one in Settings.</small>", disabled: true});
     for(const m of models){
-      const ld = isLoaded(m.name);
+      const share = gpuShare(m.name);
+      const pill = share === null ? "" : share >= 100 ? '<span class="pill on">loaded</span>' : `<span class="pill">loaded · ${share}% on GPU</span>`;
       items.push({
-        html: `<b>${esc(shortName(m.name))}</b>${ld ? '<span class="pill on">loaded</span>' : ""}${loadingModel === m.name ? '<span class="pill">loading…</span>' : ""}<small>${esc(modelLine(m))}</small>`,
+        html: `<b>${esc(shortName(m.name))}</b>${pill}${loadingModel === m.name ? '<span class="pill">loading…</span>' : ""}<small>${esc(modelLine(m))}</small>`,
         active: m.name === settings.model, onClick: () => onPick(m.name),
       });
     }
@@ -1081,7 +1102,7 @@ function setBusy(b){
   const s = $("#send"); s.classList.toggle("stop", b); s.textContent = b ? "■" : "↑"; s.title = b ? "Stop (Esc)" : "Send (Enter)";
 }
 let toastTimer;
-function toast(t){ const e = $("#toast"); e.textContent = t; e.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("show"), 4500); }
+function toast(t, ms = 4500){ const e = $("#toast"); e.textContent = t; e.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove("show"), ms); }
 
 /* ---------- popup menu (model picker, modes, …) ---------- */
 function showMenu(anchor, items, keepOpenOnRefresh){
@@ -1349,6 +1370,12 @@ async function answer(model){
         if(part.done){
           const tps = part.eval_count && part.eval_duration ? part.eval_count / (part.eval_duration / 1e9) : 0;
           m.stats = {tps: Math.round(tps * 10) / 10, secs: Math.round((performance.now() - t0) / 100) / 10, tokens: part.eval_count || 0};
+          if(part.prompt_eval_count){
+            // Real size of the conversation as the model saw it (prompt + this answer).
+            m.usage = {prompt: part.prompt_eval_count, output: part.eval_count || 0, from: current.summarisedUpTo || 0, ctx: numCtx(model)};
+            if(m.usage.prompt + m.usage.output >= m.usage.ctx * 0.97)
+              toast("The conversation memory was full, so the oldest part may have been left out. It will be summarised before your next message.", 9000);
+          }
           status("");
         }
         const now = performance.now();
@@ -1472,8 +1499,22 @@ function estimateTokens(msgs, withTools){
   }
   return t;
 }
+let measured = false;
 function usage(){
+  measured = false;
   if(!current || !current.messages.length) return 0;
+  // Prefer Ollama's own count from the latest answer by this model (since the last summary),
+  // plus an estimate for anything added after that answer.
+  const from = current.summarisedUpTo || 0;
+  for(let i = current.messages.length - 1; i >= from; i--){
+    const m = current.messages[i];
+    if(m.usage && m.usage.from === from && m.model === settings.model && m.usage.ctx === numCtx()){
+      const after = current.messages.slice(i + 1).map(x => ({content: forModel(x), tool_calls: x.tool_calls,
+        images: (x.attachments || []).filter(a => a.kind === "image" && a.url)}));
+      measured = true;
+      return m.usage.prompt + m.usage.output + estimateTokens(after, false);
+    }
+  }
   const w = can(settings.model, "tools");
   return estimateTokens(messagesForModel(w, settings.model), w);
 }
@@ -1482,7 +1523,7 @@ function drawMeter(){
   m.querySelector("span").textContent = "Memory " + pct + "%";
   m.classList.toggle("full", pct >= 70 && pct < 100);
   m.classList.toggle("over", pct >= 100);
-  m.title = `Conversation memory: about ${used.toLocaleString("en-GB")} of ${ctx.toLocaleString("en-GB")} tokens.\n`
+  m.title = `Conversation memory: ${measured ? "" : "about "}${used.toLocaleString("en-GB")} of ${ctx.toLocaleString("en-GB")} tokens${measured ? " (counted by the model)" : " (estimated)"}.\n`
     + (current && current.summary ? "An earlier part has already been summarised.\n" : "")
     + `At ${SUMMARISE_AT * 100}% the older part is summarised automatically. Click to summarise now.`;
 }
@@ -1760,12 +1801,14 @@ $("#memoryClear").onclick = () => { if(confirm("Clear the whole memory?")){ $("#
 /* =========================================================================
    Folder picker
    ========================================================================= */
-let folderNow = "", browseSeq = 0;
-async function browse(path){
+let folderNow = "", browseSeq = 0, browsing = Promise.resolve(null);
+function browse(path){ browsing = loadFolder(path); return browsing; }
+async function loadFolder(path){
   const seq = ++browseSeq;
   try{
     const d = await (await api("/app/browse?path=" + encodeURIComponent(path || ""))).json();
-    if(seq !== browseSeq) return;     // a newer request was made meanwhile: ignore this older answer
+    if(seq !== browseSeq) return null;     // a newer request was made meanwhile: ignore this older answer
+    if(path && !d.found) toast(`The folder "${path}" does not exist. Showing your home folder instead.`);
     folderNow = d.path; $("#folderPath").value = d.path;
     $("#folderUp").disabled = !d.parent; $("#folderUp").dataset.path = d.parent || "";
     $("#folderHome").dataset.path = d.home;
@@ -1777,14 +1820,22 @@ async function browse(path){
       it.onclick = () => browse(d.path.replace(/\/$/, "") + "/" + name);
       l.appendChild(it);
     }
-  }catch(e){ if(seq === browseSeq) $("#folderList").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    return d;
+  }catch(e){ if(seq === browseSeq) $("#folderList").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return null; }
 }
 $("#folderBtn").onclick = () => { $("#folderDialog").showModal(); browse(settings.folder || ""); };
 $("#folderUp").onclick = e => browse(e.currentTarget.dataset.path);
 $("#folderHome").onclick = e => browse(e.currentTarget.dataset.path);
 $("#folderGo").onclick = () => browse($("#folderPath").value);
 $("#folderPath").onkeydown = e => { if(e.key === "Enter") browse($("#folderPath").value); };
-$("#folderPick").onclick = () => pickFolder(folderNow);
+$("#folderPick").onclick = async () => {
+  // Use what is typed in the path field, after the folder list has finished loading.
+  const typed = $("#folderPath").value.trim();
+  let d = await browsing;
+  if(typed && typed !== folderNow) d = await browse(typed);
+  if(d && d.found === false) return;          // the typed folder does not exist (already reported)
+  if(folderNow) pickFolder(folderNow);
+};
 $("#folderNone").onclick = () => pickFolder("");
 function pickFolder(path){
   settings.folder = path;

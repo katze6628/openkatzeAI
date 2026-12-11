@@ -114,6 +114,8 @@ try:
         check("system prompt asks for Dutch (migrated)", "Always reply in Dutch" in last["messages"][0]["content"])
         page.wait_for_function("() => document.querySelector('#chatList .chat.active div').textContent === 'Test title'", timeout=5000)
         check("automatic title", True)
+        check("memory meter uses the model's real token count", "(counted by the model)" in page.get_attribute("#meter", "title"),
+              page.get_attribute("#meter", "title"))
         page.screenshot(path=f"{SHOTS}/03_answer.png")
 
         # Regenerate and versions
@@ -131,6 +133,11 @@ try:
         unloads = [e for e in log_entries() if e.get("path") == "/api/generate" and e["body"].get("keep_alive") == 0]
         check("previous model unloaded on switch", any(e["body"]["model"] == QWEN for e in unloads))
         check("think toggle hidden for non-thinking model", not page.is_visible("#thinkBtn"))
+        page.wait_for_function("() => document.querySelector('#toast').textContent.includes('does not fit completely')", timeout=5000)
+        check("warning when a model does not fit on the graphics card", "70%" in page.inner_text("#toast"))
+        page.wait_for_function("() => !document.querySelector('#modelBtn .dot').classList.contains('loading')", timeout=5000)
+        check("half-filled dot for a model partly on the processor", "partial" in page.get_attribute("#modelBtn .dot", "class"),
+              page.get_attribute("#modelBtn .dot", "class") + " | " + page.evaluate("() => JSON.stringify(loaded) + ' model=' + settings.model"))
         page.screenshot(path=f"{SHOTS}/04_versions.png")
 
         # Edit the first message
@@ -145,10 +152,13 @@ try:
 
         # Folder + tools
         page.click("#folderBtn")
-        page.fill("#folderPath", WORK)
-        page.click("#folderGo")
-        page.wait_for_timeout(300)
+        page.fill("#folderPath", "/does/not/exist")
         page.click("#folderPick")
+        page.wait_for_function("() => document.querySelector('#toast').textContent.includes('does not exist')", timeout=5000)
+        check("a folder that does not exist is not chosen", page.is_visible("#folderDialog") and page.inner_text("#folderBtn") == "Folder")
+        page.fill("#folderPath", WORK)
+        page.click("#folderPick")          # immediately, without pressing Go and without waiting
+        page.wait_for_selector("#folderDialog", state="hidden", timeout=5000)
         check("folder chip shows folder", page.inner_text("#folderBtn") == "Folder: " + os.path.basename(WORK), page.inner_text("#folderBtn") + " | path field: " + page.input_value("#folderPath"))
         page.fill("#input", "please list files")
         page.keyboard.press("Enter")
