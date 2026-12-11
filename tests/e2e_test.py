@@ -41,11 +41,22 @@ open(os.path.join(APP, "geheugen.md"), "w").write("- [2026-01-01] old memory fac
 open("/tmp/mock_log.jsonl", "w").close()
 
 mock = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_ollama.py"), str(MOCK)])
-env = dict(os.environ, OPENKATZEAI_PORT=str(PORT), OLLAMA_PROXY_PORT=str(MOCK))
+STATE = "/tmp/okai_e2e_state"
+shutil.rmtree(STATE, ignore_errors=True)
+env = dict(os.environ, OPENKATZEAI_PORT=str(PORT), OLLAMA_PROXY_PORT=str(MOCK), XDG_STATE_HOME=STATE)
 srv = subprocess.Popen([sys.executable, os.path.join(APP, "server.py"), "--no-browser"], env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 time.sleep(1.2)
 URL = f"http://127.0.0.1:{PORT}/"
+LAUNCH = open(os.path.join(STATE, "openkatzeai", "launch-url")).read().strip()
+
+
+def raw(path, headers=None):
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(URL + path, headers=headers or {}))
+        return r.status, r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
 
 try:
     # security checks on the raw server
@@ -59,7 +70,20 @@ try:
         check("foreign Host header is refused", False)
     except urllib.error.HTTPError as e:
         check("foreign Host header is refused", e.code == 403)
+    secret = open(os.path.join(STATE, "openkatzeai", "secret")).read().strip()
+    check("secret and launch link are private (0600)",
+          all(os.stat(os.path.join(STATE, "openkatzeai", n)).st_mode & 0o077 == 0 for n in ("secret", "launch-url")))
+    check("state folder is private (0700)", os.stat(os.path.join(STATE, "openkatzeai")).st_mode & 0o077 == 0)
+    code, body = raw("")
+    check("page without sign-in shows the 'open via icon' page", code == 401 and "start.sh" in body and secret not in body)
+    check("token alone (no cookie) is refused", raw("app/conversations", {"X-Token": secret})[0] == 403)
+    check("cookie alone (no token header) is refused", raw("app/conversations", {"Cookie": "openkatzeai=" + secret})[0] == 403)
+    check("cookie + token is accepted", raw("app/conversations", {"Cookie": "openkatzeai=" + secret, "X-Token": secret})[0] == 200)
+    check("wrong launch key is refused", raw("open?key=wrong")[0] == 403)
+    code, body = raw("app.js")
+    check("script file is public but holds no secret", code == 200 and secret not in body)
     check("old geheugen.md renamed to memory.md", os.path.exists(os.path.join(APP, "memory.md")) and not os.path.exists(os.path.join(APP, "geheugen.md")))
+    check("memory.md made private (0600)", os.stat(os.path.join(APP, "memory.md")).st_mode & 0o077 == 0)
 
     with sync_playwright() as p:
         chrome = os.environ.get("CHROME")
@@ -81,10 +105,15 @@ try:
              berichten:[{role:'user', content:'hallo oud'}, {role:'assistant', content:'**oud** antwoord'}]}]));
           localStorage.removeItem('okai.settings');
         }""")
-        page.goto(URL)
+        page.goto(LAUNCH)
+        check("launch link signs in and goes to the app", page.url == URL, page.url)
+        check("session cookie is HttpOnly + SameSite=Strict",
+              any(c["name"] == "openkatzeai" and c["httpOnly"] and c["sameSite"] == "Strict" for c in ctx.cookies()))
         page.wait_for_selector("#chatList .chat")
         page.wait_for_timeout(600)
         check("old conversation migrated to disk", os.path.exists(os.path.join(APP, "conversations", "oldchat1.json")))
+        cf = os.path.join(APP, "conversations", "oldchat1.json")
+        check("conversation file + folder are private", os.stat(cf).st_mode & 0o077 == 0 and os.stat(os.path.dirname(cf)).st_mode & 0o077 == 0)
         check("old settings migrated (model + Dutch)", page.evaluate("() => { const s = JSON.parse(localStorage.getItem('okai.settings')); return s.model === 'gemma4:12b' && s.lang === 'Dutch'; }"))
         check("model button shows short name", page.inner_text("#modelBtn .name") == "gemma4:12b", page.inner_text("#modelBtn .name"))
         for _ in range(50):
@@ -212,6 +241,9 @@ try:
         # Fully free mode: no question even for rm
         page.click("#modeBtn")
         page.click("#popup .item:has-text('Fully free')")
+        check("Fully free first asks for confirmation", page.is_visible("#freeDialog") and page.inner_text("#modeBtn") != "Fully free")
+        page.screenshot(path=f"{SHOTS}/05b_fully_free.png")
+        page.click("#freeYes")
         check("mode chip shows Fully free", page.inner_text("#modeBtn") == "Fully free")
         page.fill("#input", "delete it now")
         page.keyboard.press("Enter")
@@ -236,6 +268,34 @@ try:
         page.click("#send")
         page.wait_for_selector(".turnbar", timeout=5000)
         check("stop button stops streaming", page.inner_text("#status") == "Stopped")
+
+        # Ask first: a command shows that it runs in the sandbox
+        page.fill("#input", "delete it again")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".ask", timeout=10000)
+        check("command permission says it runs in the sandbox, without internet",
+              "Runs in the sandbox" in page.inner_text(".ask") and "without internet" in page.inner_text(".ask"), page.inner_text(".ask"))
+        page.click(".ask [data-a=no]")
+        page.wait_for_selector(".turnbar", timeout=10000)
+
+        # Autonomous: after web content, a write needs your OK (protection against hidden instructions)
+        page.click("#newChat")
+        page.click("#modeBtn"); page.click("#popup .item:has-text('Autonomous')")
+        page.fill("#input", "write file please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("autonomous writes without asking before any web content", page.locator(".ask").count() == 0)
+        page.fill("#input", "read the web please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".step >> text=127.0.0.1", timeout=10000)
+        page.wait_for_selector(".turnbar", timeout=10000)
+        page.fill("#input", "write file please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".ask", timeout=10000)
+        check("after web content autonomous asks first, with a warning", "web pages" in page.inner_text(".ask"), page.inner_text(".ask"))
+        page.click(".ask [data-a=no]")
+        page.wait_for_selector(".ask", state="hidden", timeout=5000)
+        page.click("#modeBtn"); page.click("#popup .item:has-text('Ask first')")
 
         # No-tools model fallback
         page.click("#modelBtn"); page.click("#popup .item:has-text('tiny:1b')")
@@ -348,6 +408,37 @@ try:
 
         errors[:] = [e for e in errors if not e.startswith("Failed to load resource")] if all(not e.startswith("HTTP") for e in errors) else errors
         check("no JavaScript errors in the console", not errors, "; ".join(errors)[:400])
+
+        # Settings > Network activity lists what left the computer
+        page.click("#settingsBtn")
+        page.click("#netShow")
+        page.wait_for_selector("#netList:not([hidden])", timeout=5000)
+        net = page.inner_text("#netList")
+        check("network activity lists the model download", "Model download by Ollama" in net, net[:300])
+        check("a blocked local address is not listed (nothing was sent)", "127.0.0.1:9" not in net)
+        check("network log file is private", os.stat(os.path.join(STATE, "openkatzeai", "network.log")).st_mode & 0o077 == 0)
+        page.click("#netClear")
+        page.wait_for_function("() => document.querySelector('#netStatus').textContent.includes('Cleared')", timeout=5000)
+        check("network list can be cleared", not os.path.exists(os.path.join(STATE, "openkatzeai", "network.log")))
+        page.keyboard.press("Escape")
+
+        # "Stop OpenKatzeAI": two clicks, frees the graphics card, stops the server
+        m.close()
+        page.set_viewport_size({"width": 1280, "height": 860})
+        page.evaluate("() => warmUp && warmUp()") if page.evaluate("() => typeof warmUp === 'function'") else None
+        page.wait_for_timeout(800)
+        before = len(log_entries())
+        page.click("#quitBtn")
+        page.wait_for_timeout(300)
+        check("first click on Stop only asks to confirm", srv.poll() is None and "again" in page.inner_text("#quitBtn"))
+        page.click("#quitBtn")
+        page.wait_for_selector("text=OpenKatzeAI has stopped", timeout=8000)
+        for _ in range(50):
+            if srv.poll() is not None: break
+            time.sleep(0.1)
+        check("second click stops the server process", srv.poll() is not None)
+        unloads = [e for e in log_entries()[before:] if e["path"] == "/api/generate" and e["body"].get("keep_alive") == 0]
+        check("stopping unloads the model from the graphics card", len(unloads) >= 1, str(unloads))
         browser.close()
 finally:
     srv.terminate(); mock.terminate()

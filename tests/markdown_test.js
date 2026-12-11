@@ -1,12 +1,11 @@
-// Tests for the Markdown renderer and syntax highlighter in web/index.html.
+// Tests for the Markdown renderer and syntax highlighter in web/app.js.
 // Uses only Node.js itself.  Run from the project folder:  node tests/markdown_test.js
 "use strict";
 const fs = require("fs");
 const path = require("path");
 const assert = require("assert");
 
-const html = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
-const js = html.match(/<script>([\s\S]*)<\/script>/)[1];
+const js = fs.readFileSync(path.join(__dirname, "..", "web", "app.js"), "utf8");
 const start = js.indexOf("function esc(s)");
 const end = js.indexOf("/* =========================================================================\n   Models");
 const {markdown, highlight} = new Function(js.slice(start, end) + "\nreturn {markdown, highlight};")();

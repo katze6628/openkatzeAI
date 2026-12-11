@@ -23,6 +23,7 @@ command -v lspci   >/dev/null 2>&1 || NEEDED="$NEEDED pciutils"
 command -v zstd    >/dev/null 2>&1 || NEEDED="$NEEDED zstd"
 command -v git     >/dev/null 2>&1 || NEEDED="$NEEDED git"
 command -v pdftotext >/dev/null 2>&1 || NEEDED="$NEEDED poppler-utils"
+command -v bwrap   >/dev/null 2>&1 || NEEDED="$NEEDED bubblewrap"   # the sandbox for commands
 if [ -n "$NEEDED" ]; then
   echo "[1/7] Installing:$NEEDED"
   if command -v apt-get >/dev/null 2>&1; then
