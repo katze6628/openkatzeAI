@@ -27,6 +27,7 @@ Linux only. Uses only the Python standard library.
 import html
 import grp
 import http.client
+import io
 import ipaddress
 import json
 import os
@@ -46,6 +47,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import xml.etree.ElementTree as ET
+import zipfile
 from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -157,16 +160,164 @@ def tool_list_files(base, args):
     return head + "\n" + "\n".join(items[:MAX_LISTING]) + more
 
 
+# ---------------------------------------------------------------------------
+# Documents: PDF (with pdftotext), Word (.docx) and OpenDocument (.odt) as plain text
+# ---------------------------------------------------------------------------
+DOCUMENT_TYPES = (".pdf", ".docx", ".odt")
+MAX_DOCUMENT = 100 * 1024 * 1024        # largest document accepted
+MAX_UNZIPPED = 200 * 1024 * 1024        # protection against "zip bombs" in .docx/.odt
+
+
+def is_document(name):
+    return name.lower().endswith(DOCUMENT_TYPES)
+
+
+def _pdf_text(data):
+    if not shutil.which("pdftotext"):
+        raise ToolError("Reading PDF files needs pdftotext. Install it with: sudo apt install poppler-utils")
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as f:
+        f.write(data)
+        f.flush()
+        try:
+            r = subprocess.run(["pdftotext", "-enc", "UTF-8", f.name, "-"], capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise ToolError("Reading this PDF took too long.")
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace").strip()
+        if "Incorrect password" in err or "encrypt" in err.lower():
+            raise ToolError("This PDF is protected with a password.")
+        raise ToolError("This PDF could not be read" + (f": {err.splitlines()[-1]}" if err else "."))
+    pages = r.stdout.decode("utf-8", "replace").split("\f")
+    if pages and not pages[-1].strip():
+        pages.pop()
+    parts = [f"--- Page {i} ---\n{p.strip()}" for i, p in enumerate(pages, 1) if p.strip()]
+    if not parts:
+        raise ToolError("This PDF contains no text (it is probably a scan). Reading scans (OCR) is planned.")
+    return "\n\n".join(parts), len(pages)
+
+
+def _zip_xml(data, member):
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+        info = z.getinfo(member)
+    except (zipfile.BadZipFile, KeyError):
+        raise ToolError("This file is damaged or is not a real Word/OpenDocument file.")
+    if info.file_size > MAX_UNZIPPED:
+        raise ToolError("This document is too large to read.")
+    try:
+        return ET.fromstring(z.read(member))
+    except ET.ParseError:
+        raise ToolError("This document could not be read (damaged contents).")
+
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _docx_text(data):
+    body = _zip_xml(data, "word/document.xml").find(W + "body")
+    if body is None:
+        return ""
+
+    def para(p):
+        out = []
+        for el in p.iter():
+            if el.tag == W + "t":
+                out.append(el.text or "")
+            elif el.tag == W + "tab":
+                out.append("\t")
+            elif el.tag in (W + "br", W + "cr"):
+                out.append("\n")
+        style = p.find(f"{W}pPr/{W}pStyle")
+        text = "".join(out).strip()
+        level = re.match(r"Heading(\d)", style.get(W + "val", "")) if style is not None else None
+        return ("#" * int(level.group(1)) + " " + text) if level and text else text
+
+    lines = []
+    for block in body:
+        if block.tag == W + "p":
+            lines.append(para(block))
+        elif block.tag == W + "tbl":
+            for row in block.iter(W + "tr"):
+                cells = [" ".join(para(p) for p in c.iter(W + "p")).strip() for c in row.iter(W + "tc")]
+                lines.append("| " + " | ".join(cells) + " |")
+            lines.append("")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+T = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+TB = "{urn:oasis:names:tc:opendocument:xmlns:table:1.0}"
+
+
+def _odt_text(data):
+    root = _zip_xml(data, "content.xml")
+
+    def inline(el):
+        out = [el.text or ""]
+        for c in el:
+            if c.tag == T + "s":
+                out.append(" " * int(c.get(T + "c", "1")))
+            elif c.tag == T + "tab":
+                out.append("\t")
+            elif c.tag == T + "line-break":
+                out.append("\n")
+            else:
+                out.append(inline(c))
+            out.append(c.tail or "")
+        return "".join(out)
+
+    lines = []
+
+    def walk(el):
+        for c in el:
+            if c.tag == T + "h":
+                lines.append("#" * int(c.get(T + "outline-level", "1")) + " " + inline(c).strip())
+            elif c.tag == T + "p":
+                lines.append(inline(c).strip())
+            elif c.tag == TB + "table":
+                for row in c.iter(TB + "table-row"):
+                    cells = [" ".join(inline(p).strip() for p in cell.iter(T + "p")) for cell in row.iter(TB + "table-cell")]
+                    lines.append("| " + " | ".join(cells) + " |")
+                lines.append("")
+            else:
+                walk(c)
+
+    walk(root)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def document_text(data, name):
+    """Returns (text, description) for a PDF, Word or OpenDocument file."""
+    if len(data) > MAX_DOCUMENT:
+        raise ToolError(f"This document is too large (more than {human_size(MAX_DOCUMENT)}).")
+    low = name.lower()
+    if low.endswith(".pdf"):
+        text, pages = _pdf_text(data)
+        return text, f"PDF, {pages} page(s)"
+    text = _docx_text(data) if low.endswith(".docx") else _odt_text(data)
+    if not text:
+        raise ToolError("This document contains no text.")
+    return text, "Word document" if low.endswith(".docx") else "OpenDocument text"
+
+
 def tool_read_file(base, args):
     target = inside(base, args.get("path"))
     if not os.path.isfile(target):
         raise ToolError(f"File not found: {args.get('path')}")
+    if is_document(target):
+        if os.path.getsize(target) > MAX_DOCUMENT:
+            raise ToolError(f"This document is too large (more than {human_size(MAX_DOCUMENT)}).")
+        with open(target, "rb") as f:
+            text, kind = document_text(f.read(), target)
+        lines = [f"({kind}, converted to text)"] + text.splitlines()
+    else:
+        lines = None
     with open(target, "rb") as f:
         data = f.read(5_000_000)
-    if b"\x00" in data[:8192]:
+    if lines is None and b"\x00" in data[:8192]:
         return (f"{args.get('path')} is a binary file ({human_size(os.path.getsize(target))}) "
                 "and cannot be read as text.")
-    lines = data.decode("utf-8", errors="replace").splitlines()
+    if lines is None:
+        lines = data.decode("utf-8", errors="replace").splitlines()
     try:
         start = max(int(args.get("start_line") or 1), 1)
     except (TypeError, ValueError):
@@ -256,9 +407,16 @@ def tool_search_files(base, args):
             except OSError:
                 continue
             scanned += 1
-            if b"\x00" in data[:8192]:
+            if is_document(name):
+                try:
+                    content = document_text(data, name)[0]
+                except ToolError:
+                    continue
+            elif b"\x00" in data[:8192]:
                 continue
-            for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+            else:
+                content = data.decode("utf-8", errors="replace")
+            for number, line in enumerate(content.splitlines(), 1):
                 if rx.search(line):
                     line = line.strip()
                     hits.append(f"{rel}:{number}: {line[:200] + '…' if len(line) > 200 else line}")
@@ -1012,6 +1170,14 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, {"result": f"Error: {e}"})
             except Exception as e:  # unexpected: still report it to the model in a readable way
                 return self._json(200, {"result": f"Error: {type(e).__name__}: {e}"})
+        if self.path == "/app/extract":
+            # An attached PDF/Word/OpenDocument file: the page sends the raw bytes, we return the text.
+            try:
+                name = urllib.parse.unquote(self.headers.get("X-Filename", "document"))
+                text, kind = document_text(self._body(), name)
+                return self._json(200, {"text": text, "kind": kind})
+            except ToolError as e:
+                return self._json(400, {"error": str(e)})
         if self.path == "/app/restore":
             try:
                 return self._json(200, backup_restore(json.loads(self._body() or b"{}")))

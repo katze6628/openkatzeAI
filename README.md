@@ -46,8 +46,9 @@ loaded from the internet.
 16. [How it works](#how-it-works)
 17. [Running the tests](#running-the-tests)
 18. [Project principles](#project-principles)
-19. [Changelog](#changelog)
-20. [License](#license)
+19. [Roadmap](#roadmap)
+20. [Changelog](#changelog)
+21. [License](#license)
 
 ---
 
@@ -163,8 +164,11 @@ the top, and the chat itself.
 - Press **Esc** or the stop button to stop the answer. This also stops any
   command the model is running.
 - **+** next to the input adds files. You can also drag files into the window
-  or paste a screenshot. Text files are sent as text. Images only work with
-  models that support images.
+  or paste a screenshot. Text files and source code are sent as text.
+  **PDF, Word (`.docx`) and OpenDocument (`.odt`)** files are converted to
+  text on your own computer first (PDF pages are marked, so the model can say
+  on which page something is). Images only work with models that support
+  images.
 - Answers support tables, lists, quotes and code. Code blocks have a **Copy**
   button and black-and-white syntax highlighting.
 - Under every answer you see which model wrote it, how fast it was, and how
@@ -259,8 +263,8 @@ Click **Folder** and choose a folder. The model can then:
 | Action | What it does | Needs permission in *Ask first* |
 |---|---|---|
 | look around | list files and folders | no |
-| read | read a text file | no |
-| search | search all files for text | no |
+| read | read a text file, PDF, Word or OpenDocument file | no |
+| search | search all files for text, including inside documents | no |
 | write | create a file or replace it completely | yes |
 | edit | change part of an existing file (shown to you as removed and added lines) | yes |
 | run commands | run a bash command in that folder | yes |
@@ -458,6 +462,8 @@ skip the model and search tests.
 | Slow, or the model will not load | Choose a smaller *Conversation memory* in Settings (for example 8K), or a smaller model. |
 | "This model cannot use files, the web or memory" | That model has no tool support. It still answers from its own knowledge. Choose a model marked *tools* for files and web search. |
 | Images cannot be added | Choose a model marked *images*. |
+| "Reading PDF files needs pdftotext" | Install it with `sudo apt install poppler-utils` (`install.sh` does this too). |
+| "This PDF contains no text" | It is a scan (a picture of text). Reading scans (OCR) is planned; until then, a model that supports images can read a screenshot of the page. |
 | Web search does not work | Run `./start.sh --check`: it tests your own search engine and shows why each built-in one fails. Without your own search engine, install it with `bash install-search.sh`. |
 | The browser asks "Leave page?" | An answer is still being written, or something was not saved yet. Wait a moment, or stay on the page. |
 | "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look in `~/.local/state/openkatzeai/server.log`. |
@@ -503,6 +509,7 @@ The server's endpoints, for the curious:
 | `GET/POST/DELETE /app/conversation/<id>` | Read, save or delete one conversation |
 | `GET /app/backup` · `POST /app/restore` | Download or restore a backup |
 | `GET /app/status` | Whether your own search engine is running |
+| `POST /app/extract` | Convert an attached PDF, Word or OpenDocument file to text |
 
 ## Running the tests
 
@@ -524,7 +531,7 @@ THROTTLE=6 python3 tests/e2e_test.py
 ```
 
 The tests also run automatically on GitHub for every change (the green check or
-red cross next to each commit). The browser test walks through 58 steps: security checks, moving old data,
+red cross next to each commit). The browser test walks through 60 steps: security checks, moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
 tables and code, titles, regenerating and versions, regenerating with another
 model, editing, file actions with permission prompts, all three modes,
@@ -548,6 +555,12 @@ slowly.
 6. **Plain** – black and white, no decoration, only what is really needed.
 7. **Linux only** – one platform, done well.
 
+## Roadmap
+
+What is planned next, how OpenKatzeAI compares with cloud assistants, the
+known limitations and the security and privacy risks are described in
+[ROADMAP.md](ROADMAP.md).
+
 ## Changelog
 
 ### December 2026 – OpenKatzeAI
@@ -570,6 +583,9 @@ slowly.
   black-and-white syntax highlighting.
 
 **Files and autonomy**
+- PDF, Word and OpenDocument files as attachments and in the assigned folder,
+  converted to text on your own computer (own code for Word and OpenDocument,
+  `pdftotext` for PDF).
 - New `edit_file` and `search_files` actions.
 - Stop really ends running commands.
 - Three modes: Ask first, Autonomous and Fully free.

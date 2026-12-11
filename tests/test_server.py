@@ -204,5 +204,106 @@ class LocalSearchNotInstalled(unittest.TestCase):
             s.LocalSearch.DIR = saved
 
 
+def make_pdf(pages):
+    """A tiny valid PDF with one line of text per page (no external tools needed)."""
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [%s] /Count %d >>" % (" ".join(f"{3 + 2 * i} 0 R" for i in range(len(pages))), len(pages))]
+    for i, text in enumerate(pages):
+        stream = f"BT /F1 24 Tf 72 700 Td ({text}) Tj ET".encode()
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {4 + 2 * i} 0 R "
+                    f"/Resources << /Font << /F1 {3 + 2 * len(pages)} 0 R >> >> >>")
+        objs.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream))
+    objs.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for n, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{n} 0 obj\n".encode() + (o if isinstance(o, bytes) else o.encode()) + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def make_zip(member, xml):
+    import io, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(member, xml)
+    return buf.getvalue()
+
+
+DOCX = make_zip("word/document.xml", """<?xml version="1.0"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Report title</w:t></w:r></w:p>
+<w:p><w:r><w:t>First </w:t></w:r><w:r><w:t>paragraph.</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Size</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>Qwen</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>27B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>""")
+
+ODT = make_zip("content.xml", """<?xml version="1.0"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+<office:body><office:text>
+<text:h text:outline-level="2">Chapter</text:h>
+<text:p>Hello<text:s text:c="2"/>world <text:span>with span</text:span></text:p>
+<table:table><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row></table:table>
+</office:text></office:body></office:document-content>""")
+
+
+class Documents(unittest.TestCase):
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "pdftotext is not installed")
+    def test_pdf_has_page_markers(self):
+        text, kind = s.document_text(make_pdf(["Hello page one", "Second page here"]), "a.pdf")
+        self.assertEqual(kind, "PDF, 2 page(s)")
+        self.assertIn("--- Page 1 ---\nHello page one", text)
+        self.assertIn("--- Page 2 ---\nSecond page here", text)
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "pdftotext is not installed")
+    def test_pdf_without_text_and_broken_pdf(self):
+        with self.assertRaisesRegex(s.ToolError, "no text"):
+            s.document_text(make_pdf([""]), "scan.pdf")
+        with self.assertRaisesRegex(s.ToolError, "could not be read"):
+            s.document_text(b"%PDF-1.4 this is not a pdf", "broken.pdf")
+
+    def test_docx_headings_paragraphs_and_tables(self):
+        text, kind = s.document_text(DOCX, "report.DOCX")
+        self.assertEqual(kind, "Word document")
+        self.assertIn("# Report title", text)
+        self.assertIn("First paragraph.", text)
+        self.assertIn("| Qwen | 27B |", text)
+
+    def test_odt_spaces_spans_and_tables(self):
+        text, kind = s.document_text(ODT, "notes.odt")
+        self.assertEqual(kind, "OpenDocument text")
+        self.assertIn("## Chapter", text)
+        self.assertIn("Hello  world with span", text)   # text:s c=2 means two spaces
+        self.assertIn("| A | B |", text)
+
+    def test_damaged_and_oversized_documents_are_refused(self):
+        with self.assertRaisesRegex(s.ToolError, "damaged"):
+            s.document_text(b"not a zip at all", "x.docx")
+        saved = s.MAX_UNZIPPED
+        s.MAX_UNZIPPED = 100                     # pretend the unpacked XML is too big ("zip bomb")
+        try:
+            with self.assertRaisesRegex(s.ToolError, "too large"):
+                s.document_text(DOCX, "x.docx")
+        finally:
+            s.MAX_UNZIPPED = saved
+
+    def test_model_can_read_and_search_documents_in_the_folder(self):
+        open(os.path.join(self.dir, "report.docx"), "wb").write(DOCX)
+        out = s.tool_read_file(self.dir, {"path": "report.docx"})
+        self.assertIn("(Word document, converted to text)", out)
+        self.assertIn("| Qwen | 27B |", out)
+        self.assertIn("report.docx", s.tool_search_files(self.dir, {"pattern": "Qwen"}))
+
+
 if __name__ == "__main__":
     unittest.main()

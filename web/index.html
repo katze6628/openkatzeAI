@@ -1280,7 +1280,7 @@ function stop(){
 function forModel(m){
   let s = m.content || "";
   for(const x of (m.attachments || [])){
-    if(x.kind === "text") s += `\n\nAttachment: ${x.name}${x.truncated ? " (shortened)" : ""}\n\`\`\`\n${x.text}\n\`\`\``;
+    if(x.kind === "text") s += `\n\nAttachment: ${x.name}${x.about ? ` (${x.about}, converted to text)` : ""}${x.truncated ? " (shortened)" : ""}\n\`\`\`\n${x.text}\n\`\`\``;
     else if(x.kind === "image" && !x.url) s += `\n\n[An image was attached (${x.name}), but it is no longer available.]`;
   }
   return s;
@@ -1666,8 +1666,15 @@ async function addFiles(files){
       if(IMAGE.test(f.type)){
         if(!can(model, "vision")){ toast(`${name}: this model cannot look at images. Choose a model that supports images.`); continue; }
         pending.push({name, kind: "image", url: await shrink(f)});
-      } else if(f.type === "application/pdf" || /\.pdf$/i.test(name)){
-        toast(`${name}: PDF files are not supported yet. Copy the text and paste it into the chat.`);
+      } else if(/\.(pdf|docx|odt)$/i.test(name)){
+        // Documents are converted to text by the server (on this computer).
+        toast(`Reading ${name}…`, 2500);
+        const r = await api("/app/extract", {method: "POST", body: await f.arrayBuffer(),
+          headers: {"Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(name)}});
+        const d = await r.json();
+        const text = shorten(d.text, Math.floor(numCtx(model) * 0.4 * CHARS_PER_TOKEN), "middle left out because the document is large");
+        if(text !== d.text) toast(`${name} is large: only the beginning and end are sent. Tip: assign its folder so the model can read all of it.`);
+        pending.push({name, kind: "text", text, truncated: text !== d.text, about: d.kind});
       } else if(f.size > 5_000_000){
         toast(`${name} is too large (max. 5 MB).`);
       } else {
