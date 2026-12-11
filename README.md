@@ -2,6 +2,16 @@
 
 **A private, offline AI chat that runs entirely on your own Linux computer.**
 
+OpenKatzeAI isn't trying to reinvent local AI.
+
+It's an ongoing experiment to build the local AI assistant I'd actually want to use.
+
+No subscriptions, no unnecessary cloud dependencies, no compromises on privacy.
+
+Just keep building, improving and learning.
+
+Because there's always room to make things better.
+
 OpenKatzeAI gives you a ChatGPT-style chat in your browser, but the AI model
 runs on your own graphics card through [Ollama](https://ollama.com). Your
 conversations never leave your computer, nothing is sent to a cloud service,
@@ -357,8 +367,9 @@ screen.
 
 1. **Private** – nothing leaves your computer unless you ask for it (web search).
 2. **Offline** – after installation it works without internet.
-3. **Free and open source** – the project and everything it depends on
-   (Python, Ollama, the recommended models) are free software or openly licensed.
+3. **Free and open source** – the project itself is GPL-3.0, and everything it
+   depends on (Python, Ollama, the recommended models) is free software or
+   openly licensed.
 4. **Own code** – no frameworks, no npm or pip packages, no CDNs. Everything is
    small enough to read.
 5. **Free to use** – no content filters in the app; you are in control.
@@ -401,9 +412,10 @@ screen.
 
 ## License
 
-No licence has been chosen yet. Until one is added, the code is "all rights
-reserved" by default, which means others may look at it but not reuse it. To
-make the project free software that anyone may use, change and share, add a
-licence file, for example the [MIT License](https://choosealicense.com/licenses/mit/)
-(short and permissive) or the [GNU GPL v3](https://choosealicense.com/licenses/gpl-3.0/)
-(changes must stay open source).
+OpenKatzeAI is free software, released under the
+[GNU General Public License v3.0](LICENSE).
+
+In plain words: you may use, study, share and change it, also commercially.
+If you share a changed version, you must share it under the same licence and
+include the source code, so it stays free for everyone. There is no warranty.
+See the [LICENSE](LICENSE) file for the exact terms.
