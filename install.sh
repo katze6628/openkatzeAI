@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# OpenKatzeAI - one-time installation for Linux (developed on Debian 13 with an
+# AMD Radeon RX 7900 XTX). Needs internet once; afterwards everything works offline.
+set -e
+cd "$(dirname "$0")"
+DIR="$(pwd)"
+MODEL="hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
+
+if [ "$(uname -s)" != "Linux" ]; then
+  echo "OpenKatzeAI only supports Linux."
+  exit 1
+fi
+
+echo "=== Installing OpenKatzeAI ==="
+echo "You may be asked for your password (for sudo)."
+echo ""
+
+# 1. Basic tools
+NEEDED=""
+command -v python3 >/dev/null 2>&1 || NEEDED="$NEEDED python3"
+command -v curl    >/dev/null 2>&1 || NEEDED="$NEEDED curl"
+command -v lspci   >/dev/null 2>&1 || NEEDED="$NEEDED pciutils"
+command -v zstd    >/dev/null 2>&1 || NEEDED="$NEEDED zstd"
+if [ -n "$NEEDED" ]; then
+  echo "[1/6] Installing:$NEEDED"
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo apt-get install -y $NEEDED
+  else
+    echo "      Please install these with your package manager and run this script again:$NEEDED"
+    exit 1
+  fi
+else
+  echo "[1/6] Basic tools are present."
+fi
+
+# 2. AMD graphics firmware (Debian keeps it in non-free-firmware)
+echo "[2/6] Checking the graphics card..."
+if lspci | grep -iE "vga|display|3d" | grep -qiE "amd|ati"; then
+  if command -v dpkg >/dev/null 2>&1 && ! dpkg -s firmware-amd-graphics >/dev/null 2>&1; then
+    echo "      firmware-amd-graphics is missing."
+    if ! grep -rqs "non-free-firmware" /etc/apt/sources.list /etc/apt/sources.list.d/; then
+      echo "      Adding 'non-free-firmware' to your package sources."
+      if [ -f /etc/apt/sources.list.d/debian.sources ]; then
+        sudo sed -i -E '/^Components:/ { /non-free-firmware/! s/$/ non-free-firmware/ }' /etc/apt/sources.list.d/debian.sources
+      else
+        sudo sed -i -E '/^deb .*debian/ { /non-free-firmware/! s/$/ non-free-firmware/ }' /etc/apt/sources.list
+      fi
+    fi
+    sudo apt-get update
+    sudo apt-get install -y firmware-amd-graphics
+    RESTART_NEEDED=1
+  fi
+  # Allow your user to use the graphics card
+  if ! id -nG "$USER" | grep -qw render || ! id -nG "$USER" | grep -qw video; then
+    sudo usermod -aG render,video "$USER" || true
+    RESTART_NEEDED=1
+  fi
+else
+  echo "      Note: no AMD graphics card found. NVIDIA cards are supported by Ollama too;"
+  echo "      without a suitable card the model runs (slowly) on the processor."
+fi
+
+# 3. Ollama (automatically installs the ROCm build for AMD cards)
+if command -v ollama >/dev/null 2>&1; then
+  echo "[3/6] Ollama is installed; updating it to the latest version..."
+else
+  echo "[3/6] Installing Ollama..."
+fi
+curl -fsSL https://ollama.com/install.sh | sh
+
+# 4. Ollama settings: only reachable from this computer, efficient with video memory
+echo "[4/6] Configuring Ollama..."
+if [ -d /etc/systemd/system ] && systemctl list-unit-files 2>/dev/null | grep -q '^ollama.service'; then
+  sudo mkdir -p /etc/systemd/system/ollama.service.d
+  sudo rm -f /etc/systemd/system/ollama.service.d/lokale-ai.conf   # from the earlier version
+  sudo tee /etc/systemd/system/ollama.service.d/openkatzeai.conf >/dev/null <<'EOF'
+[Service]
+# Only reachable from this computer
+Environment="OLLAMA_HOST=127.0.0.1:11434"
+# Less video memory per token of conversation, so longer conversations fit on the card
+Environment="OLLAMA_FLASH_ATTENTION=1"
+Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+# Keep the model in memory for 30 minutes after the last message
+Environment="OLLAMA_KEEP_ALIVE=30m"
+# One model at a time: a big model fills the card on its own
+Environment="OLLAMA_MAX_LOADED_MODELS=1"
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable ollama >/dev/null 2>&1 || true
+  sudo systemctl restart ollama
+fi
+for _ in $(seq 1 30); do
+  curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && break
+  sleep 1
+done
+if ! curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+  OLLAMA_HOST=127.0.0.1:11434 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_MAX_LOADED_MODELS=1 \
+    nohup ollama serve >/tmp/ollama.log 2>&1 &
+  sleep 3
+fi
+
+# 5. Download the default model (16.6 GB)
+echo "[5/6] Downloading the model: $MODEL"
+echo "      This is 16.6 GB and can take a while. You may stop and run the script again: it continues where it was."
+ollama pull "$MODEL"
+
+# 6. Shortcut in the applications menu and on the desktop
+echo "[6/6] Creating a shortcut..."
+chmod +x "$DIR/start.sh" "$DIR/server.py"
+SHORTCUT="[Desktop Entry]
+Type=Application
+Name=OpenKatzeAI
+Comment=Private, offline AI chat on your own computer
+Exec=bash \"$DIR/start.sh\"
+Icon=$DIR/web/icon.svg
+Terminal=true
+Categories=Utility;"
+mkdir -p "$HOME/.local/share/applications"
+rm -f "$HOME/.local/share/applications/lokale-ai.desktop"   # from the earlier version
+echo "$SHORTCUT" > "$HOME/.local/share/applications/openkatzeai.desktop"
+DESKTOP="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
+if [ -d "$DESKTOP" ]; then
+  rm -f "$DESKTOP/lokale-ai.desktop"
+  echo "$SHORTCUT" > "$DESKTOP/openkatzeai.desktop"
+  chmod +x "$DESKTOP/openkatzeai.desktop"
+  gio set "$DESKTOP/openkatzeai.desktop" metadata::trusted true 2>/dev/null || true
+fi
+
+echo ""
+echo "=== Done! ==="
+if [ -n "$RESTART_NEEDED" ]; then
+  echo "IMPORTANT: restart your computer first. The graphics firmware or your access to the"
+  echo "graphics card only becomes active after a restart."
+fi
+echo "Start OpenKatzeAI with the 'OpenKatzeAI' icon in your menu or on your desktop,"
+echo "or in this folder with:  ./start.sh"
+echo ""
+echo "To check that the graphics card is used: ask a question, then run 'ollama ps'."
+echo "It should say '100% GPU'."

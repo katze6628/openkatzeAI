@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""A fake Ollama for testing OpenKatzeAI without a graphics card or model.
+
+It answers like Ollama's /api/tags, /api/show, /api/ps, /api/generate, /api/chat
+(streaming, thinking and tool calls), /api/pull and /api/delete, and logs every
+request to /tmp/mock_log.jsonl so tests can check exactly what was sent.
+
+Usage: python3 tests/mock_ollama.py PORT
+"""
+import json, sys, time, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+QWEN = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
+MODELS = {
+    QWEN: {"size": 16_600_000_000, "caps": ["completion", "tools", "thinking", "vision"], "ctx": 262144, "params": "27.8B", "quant": "Q4_K_M"},
+    "gemma4:12b": {"size": 8_000_000_000, "caps": ["completion", "tools", "vision"], "ctx": 262144, "params": "12B", "quant": "Q4_K_M"},
+    "tiny:1b": {"size": 1_000_000_000, "caps": ["completion"], "ctx": 8192, "params": "1B", "quant": "Q8_0"},
+}
+LOADED = {}   # name -> num_ctx
+LOG = open("/tmp/mock_log.jsonl", "a")
+lock = threading.Lock()
+
+ANSWER = """Here is a **test answer** with *style*.
+
+| Model | Speed |
+|---|---:|
+| Qwen | 23 |
+
+```python
+def hello(name):
+    return f"Hi {name}"  # greet
+```
+
+1. First
+2. Second
+   - nested
+"""
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def _send(self, code, obj):
+        d = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
+
+    def _stream(self, parts, delay=0.01):
+        self.send_response(200); self.send_header("Content-Type", "application/x-ndjson"); self.end_headers()
+        try:
+            for p in parts:
+                self.wfile.write((json.dumps(p) + "\n").encode()); self.wfile.flush(); time.sleep(delay)
+        except (BrokenPipeError, ConnectionResetError):
+            with lock: LOG.write(json.dumps({"event": "client_aborted"}) + "\n"); LOG.flush()
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+    def do_GET(self):
+        if self.path == "/api/tags":
+            return self._send(200, {"models": [{"name": n, "model": n, "size": m["size"]} for n, m in MODELS.items()]})
+        if self.path == "/api/ps":
+            return self._send(200, {"models": [{"name": n, "model": n, "size_vram": MODELS[n]["size"], "context_length": c} for n, c in LOADED.items()]})
+        self._send(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        b = self._body()
+        MODELS.pop(b.get("model"), None)
+        self._send(200, {})
+
+    def do_POST(self):
+        b = self._body()
+        with lock: LOG.write(json.dumps({"path": self.path, "body": b}) + "\n"); LOG.flush()
+        name = b.get("model")
+        if self.path == "/api/show":
+            m = MODELS.get(name)
+            if not m: return self._send(404, {"error": f"model '{name}' not found"})
+            return self._send(200, {"capabilities": m["caps"], "details": {"parameter_size": m["params"], "quantization_level": m["quant"]},
+                                    "model_info": {"general.architecture": "x", "x.context_length": m["ctx"]}})
+        if self.path == "/api/generate":
+            if b.get("keep_alive") == 0:
+                LOADED.pop(name, None)
+                return self._send(200, {"model": name, "done": True, "done_reason": "unload"})
+            time.sleep(0.4)
+            LOADED.clear(); LOADED[name] = (b.get("options") or {}).get("num_ctx")
+            return self._send(200, {"model": name, "response": "", "done": True, "done_reason": "load"})
+        if self.path == "/api/pull":
+            if "fail" in name: return self._send(500, {"error": "pull model manifest: file does not exist"})
+            MODELS[name] = {"size": 5_000_000_000, "caps": ["completion", "tools"], "ctx": 32768, "params": "7B", "quant": "Q4_K_M"}
+            return self._stream([{"status": "pulling manifest"}] + [{"status": "pulling abc", "total": 100, "completed": c} for c in (10, 50, 100)] + [{"status": "success"}], 0.05)
+        if self.path == "/api/chat":
+            if name not in MODELS: return self._send(404, {"error": f"model '{name}' not found"})
+            if b.get("tools") and "tools" not in MODELS[name]["caps"]:
+                return self._send(400, {"error": f"registry.ollama.ai/library/{name} does not support tools"})
+            ctx = (b.get("options") or {}).get("num_ctx")
+            LOADED.clear(); LOADED[name] = ctx
+            msgs = b.get("messages") or []
+            if not b.get("stream", True):
+                sys_ = msgs[0]["content"] if msgs else ""
+                text = "Test title" if "titles" in sys_ else "- summary point"
+                return self._send(200, {"message": {"role": "assistant", "content": text}, "done": True})
+            last_user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+            after_tool = msgs and msgs[-1]["role"] == "tool"
+            done = {"done": True, "eval_count": 120, "eval_duration": 5_000_000_000}
+            if not after_tool and b.get("tools"):
+                for key, tool, args in (("list files", "list_files", {"path": "."}),
+                                        ("write file", "write_file", {"path": "hello.txt", "content": "hello from the model\n"}),
+                                        ("edit file", "edit_file", {"path": "hello.txt", "old_text": "hello", "new_text": "goodbye"}),
+                                        ("run slow", "run_command", {"command": "sleep 20; echo late"}),
+                                        ("delete it", "run_command", {"command": "rm hello.txt"})):
+                    if key in last_user.lower():
+                        return self._stream([{"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": tool, "arguments": args}}]}}, done])
+            if after_tool:
+                return self._stream([{"message": {"content": "Done. Result was: " + msgs[-1]["content"][:60]}}, done])
+            if "slow" in last_user.lower():
+                return self._stream([{"message": {"content": "word "}} for _ in range(400)], 0.05)
+            parts = []
+            if b.get("think"):
+                parts += [{"message": {"thinking": "Let me think "}}, {"message": {"thinking": "about this."}}]
+            tag = f"[{name.split('/')[-1]}] "
+            parts += [{"message": {"content": tag}}] + [{"message": {"content": ANSWER[i:i + 12]}} for i in range(0, len(ANSWER), 12)]
+            return self._stream(parts + [done])
+        self._send(404, {"error": "not found"})
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

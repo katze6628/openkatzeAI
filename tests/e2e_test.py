@@ -1,0 +1,288 @@
+"""End-to-end browser test of OpenKatzeAI against a fake Ollama (tests/mock_ollama.py).
+
+No graphics card or real model is needed. Requirements: Python 3 and Playwright
+(pip install playwright, then: playwright install chromium).
+
+Run from the project folder:   python3 tests/e2e_test.py
+It prints PASS/FAIL per check and leaves screenshots in /tmp/okai_test/shots.
+Set CHROME=/path/to/chrome to use an installed Chrome/Chromium instead.
+"""
+import json, os, shutil, subprocess, sys, time, urllib.request
+from playwright.sync_api import sync_playwright
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+APP = "/tmp/okai_test/app"
+WORK = "/tmp/okai_test/work"
+SHOTS = "/tmp/okai_test/shots"
+PORT, MOCK = 3299, 11555
+QWEN = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
+results = []
+
+
+def check(name, ok, info=""):
+    results.append((name, ok))
+    print(("PASS " if ok else "FAIL ") + name + (f"  [{info}]" if info and not ok else ""), flush=True)
+
+
+def log_entries():
+    with open("/tmp/mock_log.jsonl") as f:
+        return [json.loads(l) for l in f if l.strip()]
+
+
+for d in (APP, WORK, SHOTS):
+    shutil.rmtree(d, ignore_errors=True)
+shutil.copytree(REPO, APP, ignore=shutil.ignore_patterns(".git", "tests", "conversations", "memory.md"))
+os.makedirs(WORK); os.makedirs(SHOTS)
+open(os.path.join(APP, "geheugen.md"), "w").write("- [2026-01-01] old memory fact\n")   # old Dutch name
+open("/tmp/mock_log.jsonl", "w").close()
+
+mock = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_ollama.py"), str(MOCK)])
+env = dict(os.environ, OPENKATZEAI_PORT=str(PORT), OLLAMA_PROXY_PORT=str(MOCK))
+srv = subprocess.Popen([sys.executable, os.path.join(APP, "server.py"), "--no-browser"], env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+time.sleep(1.2)
+URL = f"http://127.0.0.1:{PORT}/"
+
+try:
+    # security checks on the raw server
+    try:
+        urllib.request.urlopen(urllib.request.Request(URL + "app/conversations"))
+        check("request without token is refused", False)
+    except urllib.error.HTTPError as e:
+        check("request without token is refused", e.code == 403)
+    try:
+        urllib.request.urlopen(urllib.request.Request(URL, headers={"Host": "evil.com"}))
+        check("foreign Host header is refused", False)
+    except urllib.error.HTTPError as e:
+        check("foreign Host header is refused", e.code == 403)
+    check("old geheugen.md renamed to memory.md", os.path.exists(os.path.join(APP, "memory.md")) and not os.path.exists(os.path.join(APP, "geheugen.md")))
+
+    with sync_playwright() as p:
+        chrome = os.environ.get("CHROME")
+        browser = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"]) if chrome else p.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 860}, accept_downloads=True)
+        page = ctx.new_page()
+        errors = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("response", lambda r: errors.append(f"HTTP {r.status} {r.url}") if r.status >= 400 and "favicon.ico" not in r.url else None)
+
+        # Old Dutch browser data, to test migration
+        page.goto(URL + "icon.svg")   # same origin, but the app does not run here
+        page.evaluate("""() => {
+          localStorage.setItem('lai.instellingen', JSON.stringify({model:'gemma4:12b', nl:true, zelfstandig:false, vragen:true, ctx:16384, internet:true, map:''}));
+          localStorage.setItem('lai.gesprekken', JSON.stringify([{id:'oldchat1', titel:'Oude chat', bijgewerkt: Date.now()-86400000*3,
+             berichten:[{role:'user', content:'hallo oud'}, {role:'assistant', content:'**oud** antwoord'}]}]));
+          localStorage.removeItem('okai.settings');
+        }""")
+        page.goto(URL)
+        page.wait_for_selector("#chatList .chat")
+        page.wait_for_timeout(600)
+        check("old conversation migrated to disk", os.path.exists(os.path.join(APP, "conversations", "oldchat1.json")))
+        check("old settings migrated (model + Dutch)", page.evaluate("() => { const s = JSON.parse(localStorage.getItem('okai.settings')); return s.model === 'gemma4:12b' && s.lang === 'Dutch'; }"))
+        check("model button shows short name", page.inner_text("#modelBtn .name") == "gemma4:12b", page.inner_text("#modelBtn .name"))
+        page.screenshot(path=f"{SHOTS}/01_start.png")
+
+        # Model picker
+        page.click("#modelBtn")
+        page.wait_for_selector("#popup .item")
+        txt = page.inner_text("#popup")
+        check("model menu lists all models with details", "Huihui-Qwen3.8-27B-abliterated:Q4_K_M" in txt and "27.8B" in txt and "thinking" in txt and "tiny:1b" in txt, txt[:200])
+        page.screenshot(path=f"{SHOTS}/02_model_menu.png")
+        page.click("#popup .item:has-text('Huihui-Qwen3.8')")
+        page.wait_for_function("() => document.querySelector('#modelBtn .dot').classList.contains('on')", timeout=5000)
+        check("switching loads the model (dot on)", True)
+        gens = [e for e in log_entries() if e.get("path") == "/api/generate"]
+        check("preload sends num_ctx", any(e["body"].get("model") == QWEN and (e["body"].get("options") or {}).get("num_ctx") == 16384 for e in gens), str(gens)[:300])
+        check("think toggle visible for thinking model", page.is_visible("#thinkBtn"))
+
+        # Send a message
+        page.fill("#input", "Hello there")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".msg.ai .content table", timeout=10000)
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("answer renders a table", page.locator(".msg.ai .content table").count() == 1)
+        check("code block has keyword in bold class", page.locator(".code .hk").count() > 0)
+        check("thinking shown", page.locator("details.think").count() == 1)
+        meta = page.inner_text(".msg.ai .meta")
+        check("message shows model and speed", "Huihui-Qwen3.8" in meta and "tokens/s" in meta, meta)
+        chats = [e for e in log_entries() if e.get("path") == "/api/chat" and e["body"].get("stream", True)]
+        last = chats[-1]["body"]
+        check("chat uses same num_ctx as preload", last["options"]["num_ctx"] == 16384)
+        check("chat sends think=true", last.get("think") is True)
+        check("system prompt asks for Dutch (migrated)", "Always reply in Dutch" in last["messages"][0]["content"])
+        page.wait_for_function("() => document.querySelector('#chatList .chat.active div').textContent === 'Test title'", timeout=5000)
+        check("automatic title", True)
+        page.screenshot(path=f"{SHOTS}/03_answer.png")
+
+        # Regenerate and versions
+        page.click(".turnbar [data-a=again]")
+        page.wait_for_selector(".turnbar span", timeout=10000)
+        check("regenerate makes version 2 / 2", page.inner_text(".turnbar span") == "2 / 2")
+        page.click(".turnbar [data-a=prev]")
+        check("switch back to version 1 / 2", page.inner_text(".turnbar span") == "1 / 2")
+        # Regenerate with another model
+        page.click(".turnbar [data-a=with]")
+        page.click("#popup .item:has-text('gemma4:12b')")
+        page.wait_for_selector(".turnbar span:text('3 / 3')", timeout=10000)
+        check("regenerate with another model", "[gemma4:12b]" in page.inner_text(".msg.ai .content"))
+        check("model switched in header", page.inner_text("#modelBtn .name") == "gemma4:12b")
+        unloads = [e for e in log_entries() if e.get("path") == "/api/generate" and e["body"].get("keep_alive") == 0]
+        check("previous model unloaded on switch", any(e["body"]["model"] == QWEN for e in unloads))
+        check("think toggle hidden for non-thinking model", not page.is_visible("#thinkBtn"))
+        page.screenshot(path=f"{SHOTS}/04_versions.png")
+
+        # Edit the first message
+        page.hover(".msg.user")
+        page.click(".msg.user [data-a=edit]")
+        check("edit bar shown", page.is_visible("#editBar"))
+        page.fill("#input", "Hello edited")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        users = page.locator(".msg.user .bubble").all_inner_texts()
+        check("edit replaces the conversation from there", users == ["Hello edited"], str(users))
+
+        # Folder + tools
+        page.click("#folderBtn")
+        page.fill("#folderPath", WORK)
+        page.click("#folderGo")
+        page.wait_for_timeout(300)
+        page.click("#folderPick")
+        check("folder chip shows folder", page.inner_text("#folderBtn") == "Folder: " + os.path.basename(WORK), page.inner_text("#folderBtn") + " | path field: " + page.input_value("#folderPath"))
+        page.fill("#input", "please list files")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".step", timeout=10000)
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("list_files ran without asking", "Looks at the folder" in page.inner_text(".step summary") and page.locator(".ask").count() == 0)
+
+        page.fill("#input", "write file please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".ask", timeout=10000)
+        check("write asks permission in Ask-first mode", "May I write this file?" in page.inner_text(".ask"))
+        page.screenshot(path=f"{SHOTS}/05_permission.png")
+        page.click(".ask [data-a=yes]")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("file written after Allow", open(os.path.join(WORK, "hello.txt")).read() == "hello from the model\n")
+
+        page.fill("#input", "edit file please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".ask .del", timeout=10000)
+        check("edit permission shows a diff", "goodbye" in page.inner_text(".ask"))
+        page.click(".ask [data-a=no]")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("Deny leaves file unchanged", open(os.path.join(WORK, "hello.txt")).read() == "hello from the model\n")
+
+        # Fully free mode: no question even for rm
+        page.click("#modeBtn")
+        page.click("#popup .item:has-text('Fully free')")
+        check("mode chip shows Fully free", page.inner_text("#modeBtn") == "Fully free")
+        page.fill("#input", "delete it now")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("free mode runs rm without asking", not os.path.exists(os.path.join(WORK, "hello.txt")))
+
+        # Stop a running command with Esc
+        page.fill("#input", "run slow command")
+        page.keyboard.press("Enter")
+        page.wait_for_function("() => document.querySelector('#status').textContent.startsWith('Runs')", timeout=10000)
+        t0 = time.time()
+        page.keyboard.press("Escape")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("Esc stops a running command quickly", time.time() - t0 < 3 and page.inner_text("#status") == "Stopped", page.inner_text("#status"))
+        page.screenshot(path=f"{SHOTS}/06_tools.png")
+
+        # Stop while streaming text
+        page.click("#modeBtn"); page.click("#popup .item:has-text('Ask first')")
+        page.fill("#input", "slow answer please")
+        page.keyboard.press("Enter")
+        page.wait_for_function("() => document.querySelectorAll('.msg.ai .content').length && document.querySelector('#status').textContent === 'Writing…'", timeout=10000)
+        page.click("#send")
+        page.wait_for_selector(".turnbar", timeout=5000)
+        check("stop button stops streaming", page.inner_text("#status") == "Stopped")
+
+        # No-tools model fallback
+        page.click("#modelBtn"); page.click("#popup .item:has-text('tiny:1b')")
+        page.fill("#input", "hi tiny")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        check("model without tools still answers", "[tiny:1b]" in page.locator(".msg.ai .content").last.inner_text())
+
+        # Persistence after reload + search
+        cid = page.evaluate("() => current.id")
+        page.reload()
+        page.wait_for_selector("#chatList .chat")
+        n_before = page.locator("#chatList .chat").count()
+        page.click("#chatList .chat:has-text('Test title')")
+        page.wait_for_selector(".msg.user")
+        check("conversation reopens after reload", page.evaluate("() => current.id") == cid and page.locator(".msg").count() > 5)
+        check("reopening restores its model", page.inner_text("#modelBtn .name") == "tiny:1b")
+        page.fill("#searchChats", "antwoord")
+        page.wait_for_function("() => document.querySelector('#chatList .group') && document.querySelector('#chatList .group').textContent === 'Results'")
+        check("search finds text inside messages", page.locator("#chatList .chat").count() == 1 and "Oude chat" in page.inner_text("#chatList"))
+        page.fill("#searchChats", "")
+        page.wait_for_timeout(300)
+
+        # Row menu: pin, rename, export
+        row = page.locator("#chatList .chat:has-text('Oude chat')")
+        row.hover(); row.locator("button").click()
+        page.click("#popup .item:has-text('Pin to the top')")
+        page.wait_for_function("() => document.querySelector('#chatList .group').textContent === 'Pinned'")
+        check("pin puts conversation on top", page.inner_text("#chatList .chat >> nth=0").startswith("Oude chat"))
+        row = page.locator("#chatList .chat:has-text('Oude chat')")
+        row.hover(); row.locator("button").click()
+        with page.expect_download() as dl:
+            page.click("#popup .item:has-text('Export')")
+        path = dl.value.path()
+        md = open(path).read()
+        check("export produces Markdown", md.startswith("# Oude chat") and "## You" in md, md[:80])
+        page.once("dialog", lambda d: d.accept("Renamed chat"))
+        row = page.locator("#chatList .chat:has-text('Oude chat')")
+        row.hover(); row.locator("button").click()
+        page.click("#popup .item:has-text('Rename')")
+        page.wait_for_selector("#chatList .chat:has-text('Renamed chat')")
+        check("rename works", True)
+        page.screenshot(path=f"{SHOTS}/07_sidebar.png")
+
+        # Settings: catalog + download
+        page.click("#settingsBtn")
+        page.wait_for_selector("#catalog .item")
+        check("catalog lists recommended models", page.locator("#catalog .item").count() == 7)
+        check("installed default shows Installed", "Installed" in page.inner_text("#catalog .item >> nth=0"))
+        page.fill("#pullName", "https://huggingface.co/someone/Small-GGUF")
+        page.click("#pullBtn")
+        page.wait_for_function("() => document.querySelector('#pullText').textContent.startsWith('Done!')", timeout=10000)
+        ml = page.inner_text("#modelList")
+        check("download via Hugging Face link", "Small" in ml, ml.replace("\n", " | ")[:400] + " || " + page.inner_text("#pullText"))
+        page.fill("#optInstructions", "Always call me Katze.")
+        page.wait_for_timeout(600)
+        page.screenshot(path=f"{SHOTS}/08_settings.png", full_page=True)
+        page.keyboard.press("Escape")
+        page.click("#newChat")
+        page.fill("#input", "hi")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        chats = [e for e in log_entries() if e.get("path") == "/api/chat" and e["body"].get("stream", True)]
+        check("own instructions reach the model", "Always call me Katze." in chats[-1]["body"]["messages"][0]["content"])
+
+        # Dark mode + mobile screenshots
+        page.emulate_media(color_scheme="dark")
+        page.click("#chatList .chat:has-text('Test title')")
+        page.wait_for_timeout(400)
+        page.screenshot(path=f"{SHOTS}/09_dark.png")
+        m = ctx.new_page(); m.set_viewport_size({"width": 390, "height": 800})
+        m.goto(URL); m.wait_for_timeout(800)
+        m.screenshot(path=f"{SHOTS}/10_mobile.png")
+
+        errors[:] = [e for e in errors if not e.startswith("Failed to load resource")] if all(not e.startswith("HTTP") for e in errors) else errors
+        check("no JavaScript errors in the console", not errors, "; ".join(errors)[:400])
+        browser.close()
+finally:
+    srv.terminate(); mock.terminate()
+    out = srv.stdout.read().decode() if srv.stdout else ""
+
+failed = [n for n, ok in results if not ok]
+print(f"\n{len(results) - len(failed)}/{len(results)} passed")
+if failed:
+    print("FAILED:", failed)
+    sys.exit(1)
