@@ -485,10 +485,13 @@ node tests/markdown_test.js
 # The whole app in a real browser, against a fake Ollama (tests/mock_ollama.py).
 # Needs Playwright:  pip install playwright && playwright install chromium
 python3 tests/e2e_test.py
+
+# The same, on a simulated computer that is six times slower
+THROTTLE=6 python3 tests/e2e_test.py
 ```
 
 The tests also run automatically on GitHub for every change (the green check or
-red cross next to each commit). The browser test walks through 57 steps: security checks, moving old data,
+red cross next to each commit). The browser test walks through 58 steps: security checks, moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
 tables and code, titles, regenerating and versions, regenerating with another
 model, editing, file actions with permission prompts, all three modes,
@@ -535,7 +538,7 @@ screen.
   the home network.
 - **Scripts**: `install.sh` and `start.sh` in English, new shortcut name, one
   model on the graphics card at a time.
-- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 57-step
+- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 58-step
   browser test.
 - **Own search engine**: SearXNG installed by `install.sh`, started and
   stopped together with OpenKatzeAI and used automatically.
@@ -549,7 +552,7 @@ screen.
   closing while something is unsaved, very large command output no longer
   fills the memory, oversized or broken requests are refused cleanly, and
   shorter time-outs for search engines.
-- **Tests on GitHub** for every change, 21 server tests and a 57-step browser test.
+- **Tests on GitHub** for every change, 21 server tests and a 58-step browser test.
 - **Basics made more reliable**: the memory meter uses the model's real token
   count; a warning when a model does not fit on the graphics card; no
   terminal window (start, stop and restart from the icon or `start.sh`); the
