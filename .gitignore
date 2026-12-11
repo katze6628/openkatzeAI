@@ -1,4 +1,7 @@
-# Privégegevens: blijven alleen op je eigen computer
+# Private data: stays on your own computer only, never on GitHub
+conversations/
+memory.md
+# (names used by the first, Dutch version)
 geheugen.md
 gesprekken/
 
@@ -6,6 +9,7 @@ gesprekken/
 __pycache__/
 *.pyc
 
-# Tijdelijke bestanden
+# Temporary files
+.okai-*
 .lai-*
 *.log
