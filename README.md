@@ -758,7 +758,9 @@ For the maintainer. A release is what `./start.sh --update` installs.
 2. Merge into `main` and check that the tests on GitHub are green.
 3. Create the tag on that commit of `main`: on GitHub *Releases → Draft a new
    release → Choose a tag → v1.1.0*, with the changelog section as text. Tags
-   must be on `main`.
+   must be on `main`. Write the tag as `v1.1.0` (the usual form); since 1.3.1
+   `1.1.0` without the `v` is found too, but versions before 1.3.1 only look
+   for tags that start with `v`.
 
 Numbers: the last one for fixes (1.0.1), the middle one for new features
 (1.1.0), the first one for big changes (2.0.0).

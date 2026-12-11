@@ -87,6 +87,18 @@ class Update(unittest.TestCase):
         self.start("--update")
         self.assertEqual(self.marker(), "r10")         # 1.10 > 1.9 > 1.0 (version order, not text order)
 
+    def test_tags_with_and_without_v(self):
+        # A release tagged "1.3.0" (without v) must be found next to "v1.2.0" and be seen as newer.
+        self.commit("1.2.0", "r12", tag="v1.2.0")
+        self.commit("1.3.0", "r13", tag="1.3.0")
+        self.commit("1.4.0-dev", "development")
+        code, out = self.start("--update")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.marker(), "r13")
+        self.commit("1.10.0", "r110", tag="v1.10.0")       # and 1.10 is still newer than 1.3
+        self.start("--update")
+        self.assertEqual(self.marker(), "r110")
+
     def test_rollback_and_back(self):
         self.commit("1.0.0", "release", tag="v1.0.0")
         self.start("--update")

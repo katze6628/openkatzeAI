@@ -181,7 +181,8 @@ update() {
     echo "Use git to combine them, for example: git pull --rebase"
     exit 1
   fi
-  newest="$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)"
+  # Release tags look like v1.3.0 or 1.3.0. Sort them by version number, ignoring the "v".
+  newest="$(git tag -l 'v[0-9]*' '[0-9]*' | awk '{ n = $0; sub(/^v/, "", n); print n "\t" $0 }' | sort -V -k1,1 | tail -n 1 | cut -f2)"
   if [ -n "$latest" ] || [ -z "$newest" ]; then
     target="origin/$BRANCH"
     [ -z "$latest" ] && echo "There is no release yet, so you get the newest development version."
