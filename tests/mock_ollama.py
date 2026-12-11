@@ -113,6 +113,19 @@ class H(BaseHTTPRequestHandler):
             LOADED.clear(); LOADED[name] = ctx
             msgs = b.get("messages") or []
             if not b.get("stream", True):
+                # ./start.sh --check --full: a few real tasks, without streaming
+                first_user = next((m["content"] for m in msgs if m["role"] == "user"), "")
+                if "okai-check.txt" in first_user:
+                    if msgs[-1]["role"] == "tool":
+                        return self._send(200, {"message": {"role": "assistant", "content": "The file is created."}, "done": True})
+                    return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                        "name": "write_file", "arguments": {"path": "okai-check.txt", "content": "OpenKatzeAI check\n"}}}]}, "done": True})
+                if "Use web_search" in first_user:
+                    return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                        "name": "web_search", "arguments": {"query": "newest Debian release"}}}]}, "done": True})
+                if "17*3" in first_user:
+                    return self._send(200, {"message": {"role": "assistant", "content": "51",
+                                                        "thinking": "17 times 3 is 51." if b.get("think") else ""}, "done": True})
                 sys_ = msgs[0]["content"] if msgs else ""
                 text = "Test title" if "titles" in sys_ else "- summary point"
                 return self._send(200, {"message": {"role": "assistant", "content": text}, "done": True})

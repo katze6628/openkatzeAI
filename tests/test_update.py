@@ -124,13 +124,10 @@ class Update(unittest.TestCase):
         self.commit("1.0.0", "release", tag="v1.0.0")
         self.commit("1.1.0-dev", "development")
         shutil.rmtree(os.path.join(self.app, ".git"))          # like a downloaded zip
-        with open(os.path.join(self.app, "installeer.sh"), "w") as f:
-            f.write("old Dutch file\n")
         code, out = self.start("--update")
         self.assertEqual(code, 0, out)
         self.assertTrue(os.path.isdir(os.path.join(self.app, ".git")))
         self.assertEqual(self.marker(), "release")
-        self.assertFalse(os.path.exists(os.path.join(self.app, "installeer.sh")))
         backups = [n for n in os.listdir(os.path.join(self.tmp, "state", "openkatzeai")) if n.startswith("backup-before-update")]
         self.assertEqual(len(backups), 1)
 

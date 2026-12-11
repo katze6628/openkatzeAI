@@ -76,7 +76,6 @@ curl -fsSL https://ollama.com/install.sh | sh
 echo "[4/7] Configuring Ollama..."
 if [ -d /etc/systemd/system ] && systemctl list-unit-files 2>/dev/null | grep -q '^ollama.service'; then
   sudo mkdir -p /etc/systemd/system/ollama.service.d
-  sudo rm -f /etc/systemd/system/ollama.service.d/lokale-ai.conf   # from the earlier version
   sudo tee /etc/systemd/system/ollama.service.d/openkatzeai.conf >/dev/null <<'EOF'
 [Service]
 # Only reachable from this computer
@@ -122,21 +121,19 @@ Icon=$DIR/web/icon-app.svg
 Terminal=false
 Categories=Utility;"
 mkdir -p "$HOME/.local/share/applications"
-rm -f "$HOME/.local/share/applications/lokale-ai.desktop"   # from the earlier version
 echo "$SHORTCUT" > "$HOME/.local/share/applications/openkatzeai.desktop"
 DESKTOP="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
 if [ -d "$DESKTOP" ]; then
-  rm -f "$DESKTOP/lokale-ai.desktop"
   echo "$SHORTCUT" > "$DESKTOP/openkatzeai.desktop"
   chmod +x "$DESKTOP/openkatzeai.desktop"
   gio set "$DESKTOP/openkatzeai.desktop" metadata::trusted true 2>/dev/null || true
 fi
 
-# 7. The local search engine (SearXNG): private and more reliable web search.
+# 7. The local search engine (SearXNG): web search goes through it.
 #    Skip it with:  OPENKATZEAI_NO_SEARCH=1 bash install.sh
 if [ -z "$OPENKATZEAI_NO_SEARCH" ]; then
   echo "[7/7] Installing the local search engine (SearXNG)..."
-  bash "$DIR/install-search.sh" || echo "      The local search engine could not be installed; web search still works without it."
+  bash "$DIR/install-search.sh" || echo "      The local search engine could not be installed; OpenKatzeAI works, but without web search. Try again later: bash install-search.sh"
 else
   echo "[7/7] Skipping the local search engine."
 fi

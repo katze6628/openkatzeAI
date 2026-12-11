@@ -7,8 +7,8 @@ What it does:
 - Forwards /api/... to Ollama (127.0.0.1:11434).
 - /app/... lets the model work in a folder you assign:
   list, read, search, write and edit files, and run commands.
-- Searches the web through privacy-friendly search engines
-  (or your own SearXNG) and reads web pages.
+- Searches the web through your own SearXNG (started together with this server)
+  and reads web pages.
 - Stores conversations and the model's memory as plain files next to this
   script (conversations/ and memory.md). Nothing leaves your computer
   except web searches you allow.
@@ -24,7 +24,6 @@ limit what you yourself can do):
 
 Linux only. Uses only the Python standard library.
 """
-import html
 import glob
 import grp
 import gzip
@@ -191,10 +190,6 @@ def protect_private_files():
 # ---------------------------------------------------------------------------
 class ToolError(Exception):
     """An error that is reported back to the model as a readable message."""
-
-
-class Blocked(ToolError):
-    """A search engine refused us (captcha, rate limit)."""
 
 
 # ---------------------------------------------------------------------------
@@ -759,73 +754,10 @@ def fetch(url, data=None, timeout=20, extra=None, why="Read a web page (fetch_ur
             charset = r.headers.get_content_charset() or "utf-8"
             return raw.decode(charset, errors="replace"), r.headers.get_content_type()
     except urllib.error.HTTPError as e:
-        if e.code in (202, 403, 429, 503):
-            raise Blocked(f"blocked (status {e.code})")
-        raise ToolError(f"The website returned status {e.code}.")
+        raise ToolError(f"The website returned status {e.code}" + (" (it refuses automatic visitors)." if e.code in (202, 403, 429, 503) else "."))
     except (urllib.error.URLError, OSError):
         raise ToolError(NO_INTERNET)
 
-
-def _ddg_link(href):
-    href = html.unescape(href)
-    if "uddg=" in href:
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
-        return q.get("uddg", [href])[0]
-    return "https:" + href if href.startswith("//") else href
-
-
-def _clean(s):
-    return html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
-
-
-# Safe search is switched off everywhere: results are not filtered on content.
-def search_ddg(query):
-    data = urllib.parse.urlencode({"q": query, "kp": "-2"}).encode()
-    page, _ = fetch("https://html.duckduckgo.com/html/", data=data, timeout=10, why=f"Web search (DuckDuckGo): {query}",
-                    extra={"Referer": "https://html.duckduckgo.com/",
-                           "Content-Type": "application/x-www-form-urlencoded"})
-    if "anomaly" in page or "challenge-form" in page:
-        raise Blocked("DuckDuckGo asks for a robot check")
-    results = []
-    for block in re.split(r'<div[^>]+class="[^"]*\bresult\b', page)[1:]:
-        a = re.search(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
-        if not a:
-            continue
-        s = re.search(r'class="result__snippet"[^>]*>(.*?)</(?:a|div|td)>', block, re.S)
-        link = _ddg_link(a.group(1))
-        if "duckduckgo.com/y.js" in link:  # advertisement
-            continue
-        results.append((_clean(a.group(2)), link, _clean(s.group(1)) if s else ""))
-    return results
-
-
-def search_mojeek(query):
-    page, _ = fetch("https://www.mojeek.com/search?" + urllib.parse.urlencode({"q": query, "safe": "0"}), timeout=10,
-                    why=f"Web search (Mojeek): {query}")
-    if "/captcha" in page or "automated queries" in page.lower():
-        raise Blocked("Mojeek asks for a robot check")
-    results = []
-    for block in re.split(r"<li[ >]", page)[1:]:
-        a = re.search(r'<a[^>]+class="[^"]*\btitle\b[^"]*"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.S) \
-            or re.search(r'<h2>\s*<a[^>]+href="(https?://[^"]+)"[^>]*>(.*?)</a>', block, re.S)
-        if not a:
-            continue
-        s = re.search(r'<p[^>]+class="[^"]*\bs\b[^"]*"[^>]*>(.*?)</p>', block, re.S)
-        results.append((_clean(a.group(2)), html.unescape(a.group(1)), _clean(s.group(1)) if s else ""))
-    return results
-
-
-def search_ddg_lite(query):
-    data = urllib.parse.urlencode({"q": query, "kp": "-2"}).encode()
-    page, _ = fetch("https://lite.duckduckgo.com/lite/", data=data, timeout=10, why=f"Web search (DuckDuckGo Lite): {query}",
-                    extra={"Referer": "https://lite.duckduckgo.com/",
-                           "Content-Type": "application/x-www-form-urlencoded"})
-    if "anomaly" in page or "challenge-form" in page:
-        raise Blocked("DuckDuckGo Lite asks for a robot check")
-    links = re.findall(r'<a[^>]+href="([^"]+)"[^>]*class=.result-link.[^>]*>(.*?)</a>', page, re.S)
-    snippets = re.findall(r'class=.result-snippet.[^>]*>(.*?)</td>', page, re.S)
-    return [(_clean(t), _ddg_link(h), _clean(snippets[i]) if i < len(snippets) else "")
-            for i, (h, t) in enumerate(links)]
 
 
 class LocalSearch:
@@ -908,63 +840,28 @@ def search_searxng(query, address):
     return [(r.get("title", ""), r.get("url", ""), r.get("content", "")) for r in data.get("results", [])]
 
 
-# Only privacy-friendly search engines.
-ENGINES = [("DuckDuckGo", search_ddg), ("Mojeek", search_mojeek), ("DuckDuckGo Lite", search_ddg_lite)]
-_last_working = None  # remembers which engine worked last time
-
-STOPWORDS = {"the", "and", "for", "with", "what", "how", "is", "are", "van", "het", "een", "voor",
-             "met", "wat", "hoe", "de", "op", "in", "en"}
+NO_SEARCH = ("Web search needs your own search engine (SearXNG), and it is not installed. Tell the user to install it "
+             "with:  bash install-search.sh  (in the OpenKatzeAI folder), or to enter the address of another SearXNG "
+             "in Settings. Until then, answer from your own knowledge and say it may be out of date.")
 
 
-def relevant(query, results):
-    """Keeps only results that are actually about the query (drops ads and junk).
-    This is not a content filter."""
-    words = [w for w in re.findall(r"\w{3,}", query.lower()) if w not in STOPWORDS]
-    kept = []
-    for t, u, s in results:
-        text = f"{t} {u} {s}".lower()
-        if words and not any(w in text for w in words):
-            continue
-        kept.append((t, u, s))
-    return kept
-
-
-def search(query, searxng=""):
-    """Tries the search engines one after another. Returns (engine, results, problems)."""
-    global _last_working
-    order = sorted(ENGINES, key=lambda e: e[0] != _last_working)
-    if searxng:
-        order.insert(0, ("SearXNG", lambda q: search_searxng(q, searxng)))
-    problems = []
-    for name, function in order:
-        try:
-            results = [r for r in function(query) if r[1].startswith("http")]
-        except ToolError as e:
-            problems.append(f"{name}: {e}")
-            continue
-        except Exception as e:
-            problems.append(f"{name}: {type(e).__name__}: {e}")
-            continue
-        raw = len(results)
-        results = relevant(query, results)
-        if results and len(results) >= min(3, raw) * 0.5:
-            _last_working = name
-            return name, results, problems
-        problems.append(f"{name}: no useful results" if raw else f"{name}: no results recognised")
-        if _last_working == name:
-            _last_working = None
-    return None, [], problems
+def search(query, address):
+    """Searches with SearXNG: your own (installed by install-search.sh, started with OpenKatzeAI) or one you
+    entered in Settings. Scraping public search pages broke too often, so that is no longer done."""
+    if not address:
+        raise ToolError(NO_SEARCH)
+    return [r for r in search_searxng(query, address) if str(r[1]).startswith("http")]
 
 
 def tool_web_search(_, args):
     query = (args.get("query") or "").strip()
     if not query:
         raise ToolError("No search query given.")
-    name, results, problems = search(query, (args.get("_searxng") or "").strip() or LocalSearch.url())
+    address = (args.get("_searxng") or "").strip() or LocalSearch.url()
+    results = search(query, address)
+    name = "your own SearXNG" if address == LocalSearch.URL else "SearXNG at " + address
     if not results:
-        if problems and all("No internet connection" in p for p in problems):
-            raise ToolError(NO_INTERNET)
-        raise ToolError("Searching failed. " + " | ".join(problems))
+        return f"No results for '{query}' (via {name}). Try other words."
     seen, unique = set(), []
     for t, u, s in results:
         if u not in seen:
@@ -998,17 +895,6 @@ def tool_fetch_url(_, args):
 # ---------------------------------------------------------------------------
 MEMORY_FILE = os.path.join(APP_DIR, "memory.md")
 CONVERSATIONS_DIR = os.path.join(APP_DIR, "conversations")
-
-
-def migrate_old_names():
-    """Older versions used Dutch names for these files. Rename them once, keeping the data."""
-    for old, new in ((os.path.join(APP_DIR, "geheugen.md"), MEMORY_FILE),
-                     (os.path.join(APP_DIR, "gesprekken"), CONVERSATIONS_DIR)):
-        if os.path.exists(old) and not os.path.exists(new):
-            try:
-                os.rename(old, new)
-            except OSError:
-                pass
 
 
 def memory_read():
@@ -1651,7 +1537,104 @@ def _ollama(path, body=None, timeout=10):
         return json.loads(r.read() or b"{}")
 
 
-def self_check(quick=False):
+CHECK_TOOLS = [
+    {"type": "function", "function": {"name": "write_file", "description": "Create a new file, or replace a file completely with new content.",
+     "parameters": {"type": "object", "properties": {"path": {"type": "string", "description": "Path relative to the work folder"},
+                                                     "content": {"type": "string", "description": "The content of the file"}},
+                    "required": ["path", "content"]}}},
+    {"type": "function", "function": {"name": "web_search", "description": "Search the web for current information.",
+     "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "What to search for"}},
+                    "required": ["query"]}}},
+]
+
+
+def full_model_test(name, caps, report):
+    """./start.sh --check --full: a few real tasks with the real model, the way the app uses it. Catches problems
+    that the automatic tests (which use a fake Ollama) cannot see, for example after a model or Ollama update."""
+    work = tempfile.mkdtemp(prefix="openkatzeai-check-")
+    opts = {"num_ctx": 16384, "num_predict": 512}
+
+    def chat(messages, tools=None, think=False):
+        body = {"model": name, "messages": messages, "stream": False, "keep_alive": "30m", "options": opts}
+        if tools:
+            body["tools"] = tools
+        if "thinking" in caps:
+            body["think"] = think
+        t0 = time.time()
+        r = _ollama("/api/chat", body, timeout=600)
+        if r.get("error"):
+            raise ToolError(r["error"])
+        return r.get("message") or {}, time.time() - t0
+
+    def call_of(msg, tool):
+        for c in msg.get("tool_calls") or []:
+            f = c.get("function") or {}
+            if f.get("name") == tool:
+                args = f.get("arguments")
+                return json.loads(args) if isinstance(args, str) else (args or {})
+        return None
+
+    print("\n       Real tasks with the model (as in the app)...", flush=True)
+    try:
+        if "tools" not in caps:
+            report("info", "This model cannot use tools (files, web, memory), so those tests are skipped.")
+        else:
+            # 1. a tool call: write a file
+            ask = [{"role": "system", "content": "You are a helpful assistant. Use the tools when asked."},
+                   {"role": "user", "content": "Use the write_file tool to create the file okai-check.txt "
+                                               "with exactly this content: OpenKatzeAI check"}]
+            try:
+                msg, secs = chat(ask, CHECK_TOOLS)
+                args = call_of(msg, "write_file")
+                if args is None:
+                    report("warn", f"The model did not use the write_file tool ({secs:.1f} s); it answered: "
+                                   f"{(msg.get('content') or '')[:80]!r}", "Try again; if it keeps happening, this model is not good at tools.")
+                else:
+                    tool_write_file(work, args)
+                    with open(inside(work, args.get("path", "")), encoding="utf-8") as f:
+                        written = f.read()
+                    if "OpenKatzeAI check" in written:
+                        report("ok", f"The model writes a file with a tool · {secs:.1f} s")
+                    else:
+                        report("warn", f"The model wrote the file, but with other content: {written[:60]!r}")
+                    # 2. it understands the result of a tool
+                    ask += [msg, {"role": "tool", "tool_name": "write_file", "content": f"Created: {args.get('path')}"}]
+                    msg2, secs2 = chat(ask, CHECK_TOOLS)
+                    if (msg2.get("content") or "").strip():
+                        report("ok", f"The model reads the result of a tool and answers · {secs2:.1f} s")
+                    else:
+                        report("warn", "The model gave no answer after the tool result.")
+            except ToolError as e:
+                report("fail", f"The model's tool call failed: {e}",
+                       "This is the error the app recovers from; update Ollama or try another model.")
+            # 3. it asks for a web search when it needs current information
+            msg, secs = chat([{"role": "user", "content": "Use web_search to find the newest Debian release."}], CHECK_TOOLS)
+            args = call_of(msg, "web_search")
+            if args and str(args.get("query", "")).strip():
+                report("ok", f"The model asks for a web search when needed · {secs:.1f} s")
+            else:
+                report("warn", "The model did not ask for a web search when told to.")
+        # 4. thinking on and off
+        if "thinking" in caps:
+            msg, secs = chat([{"role": "user", "content": "What is 17*3? Answer with only the number."}], think=True)
+            if "51" in (msg.get("content") or "") and (msg.get("thinking") or "").strip():
+                report("ok", f"Thinking works (thought first, then answered correctly) · {secs:.1f} s")
+            else:
+                report("warn", f"Thinking did not work as expected: {(msg.get('content') or '')[:60]!r}")
+        # 5. a command in the sandbox, as in Ask first / Autonomous
+        if sandbox_works():
+            out = tool_run_command(work, {"command": "echo sandbox-ok > s.txt && cat s.txt && ls ~ | wc -l", "_sandbox": True})
+            if "sandbox-ok" in out and os.path.exists(os.path.join(work, "s.txt")):
+                report("ok", "A command in the sandbox can change the chosen folder (and nothing else)")
+            else:
+                report("fail", "A command in the sandbox did not work: " + out[-120:])
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        report("fail", f"The real-task test failed: {e}", "Look at Ollama's log: journalctl -u ollama -e")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def self_check(quick=False, full=False, model=""):
     """./start.sh --check: checks everything OpenKatzeAI needs and explains problems in plain words.
     Returns 1 when something is broken, otherwise 0."""
     count = {"fail": 0, "warn": 0}
@@ -1768,7 +1751,15 @@ def self_check(quick=False):
         except (urllib.error.URLError, OSError, ValueError):
             loaded = []
         DEFAULT = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
-        name = next((n for n in loaded if n in names), DEFAULT if DEFAULT in names else names[0])
+        try:                                         # the model chosen in the app
+            with open(settings_copy_path(), encoding="utf-8") as f:
+                chosen = json.load(f).get("model") or ""
+        except (OSError, ValueError, AttributeError):
+            chosen = ""
+        name = next((n for n in (model, chosen) if n in names), None) or \
+            next((n for n in loaded if n in names), DEFAULT if DEFAULT in names else names[0])
+        if model and model not in names:
+            report("warn", f"Model {model} is not installed; testing {name} instead.")
         print(f"\n       Testing {name} on the graphics card with 16K conversation memory.")
         print("       Loading can take up to a minute the first time...", flush=True)
         try:
@@ -1795,6 +1786,8 @@ def self_check(quick=False):
                 report("fail", f"Only {share}% of the model fits on the graphics card · {tps:.1f} tokens/s (slow)",
                        "Choose a smaller conversation memory in Settings, or a smaller model. Close games or other "
                        "programs that use video memory.")
+            if full:
+                full_model_test(name, caps, report)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
             report("fail", f"Testing the model failed: {e}", "Look at Ollama's log: journalctl -u ollama -e")
 
@@ -1803,7 +1796,6 @@ def self_check(quick=False):
     if offline():
         report("info", "Offline mode is on (Settings), so the internet and search tests are skipped.")
     else:
-        local_ok = False
         if LocalSearch.installed():
             started_here = False
             if not LocalSearch.reachable() and not quick:
@@ -1817,7 +1809,6 @@ def self_check(quick=False):
             if LocalSearch.reachable():
                 try:
                     n = len(search_searxng("open source", LocalSearch.URL))
-                    local_ok = n > 0
                     report("ok" if n else "warn", f"Local search engine (SearXNG) works · {n} results" if n else
                            "Local search engine (SearXNG) runs, but found no results",
                            "" if n else "SearXNG runs, but found nothing: is there an internet connection? Its log: "
@@ -1832,34 +1823,8 @@ def self_check(quick=False):
             if started_here:
                 LocalSearch.stop()
         else:
-            report("info", "No local search engine installed (optional, more reliable): bash install-search.sh")
-        if not quick:
-            working, reasons = [], []
-            for name, function in ENGINES:
-                try:
-                    found = relevant("open source", function("open source"))
-                    if found:
-                        working.append(name)
-                    else:
-                        reasons.append(f"{name}: no results recognised (the site may have changed)")
-                except Blocked as e:
-                    reasons.append(f"{name}: {e}")
-                except ToolError as e:
-                    reasons.append(f"{name}: {'no connection' if 'No internet' in str(e) else e}")
-                except Exception as e:
-                    reasons.append(f"{name}: {type(e).__name__}: {e}")
-            if working:
-                report("ok", "Built-in search works via " + ", ".join(working))
-            else:
-                report("info" if local_ok else "warn", "The built-in search engines did not answer:")
-                for r in reasons:
-                    print("         " + r)
-                if local_ok:
-                    print("       -> No problem: your own search engine (SearXNG) is used for web searches.")
-                elif all("no connection" in r for r in reasons):
-                    print("       -> No internet connection? Then this is fine: OpenKatzeAI works offline, only web search is unavailable.")
-                else:
-                    print("       -> Install your own search engine for reliable search: bash install-search.sh")
+            report("warn", "Web search is not available: your own search engine (SearXNG) is not installed.",
+                   "Install it with: bash install-search.sh   (or enter another SearXNG in Settings)")
 
     # --- OpenKatzeAI itself
     try:
@@ -1878,19 +1843,6 @@ def self_check(quick=False):
     else:
         print("Everything looks good.")
     return 1 if count["fail"] else 0
-
-
-def test_search(query):
-    print(f"Searching for: {query}\n")
-    for name, function in ENGINES:
-        try:
-            everything = function(query)
-            useful = relevant(query, everything)
-            print(f"[{'OK ' if useful else '-- '}] {name}: {len(useful)} useful of {len(everything)} results")
-            for t, u, _ in useful[:3]:
-                print(f"       {t[:70]}  ->  {u[:80]}")
-        except Exception as e:
-            print(f"[ERROR] {name}: {e}")
 
 
 def app_version():
@@ -1965,11 +1917,8 @@ def unload_models():
 
 def main():
     if "--check" in sys.argv:
-        sys.exit(self_check(quick="--quick" in sys.argv))
-    if "--test-search" in sys.argv:
-        i = sys.argv.index("--test-search")
-        return test_search(" ".join(sys.argv[i + 1:]) or "news today")
-    migrate_old_names()
+        model = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv[:-1] else ""
+        sys.exit(self_check(quick="--quick" in sys.argv, full="--full" in sys.argv, model=model))
     url = f"http://127.0.0.1:{PORT}"
     try:
         server = ThreadingHTTPServer((HOST, PORT), Handler)

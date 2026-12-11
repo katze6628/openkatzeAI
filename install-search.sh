@@ -132,7 +132,7 @@ if [ -n "$OK" ]; then
   echo "If OpenKatzeAI is running now, restart it once:  ./start.sh --restart"
 else
   echo "SearXNG was installed, but it did not answer in the test."
-  echo "OpenKatzeAI keeps working with its built-in search engines."
+  echo "OpenKatzeAI keeps working, but without web search until this works."
   echo "To see the error, run:  cd \"$DATA/src\" && SEARXNG_SETTINGS_PATH=\"$DATA/settings.yml\" \"$DATA/venv/bin/python\" -m searx.webapp"
   exit 1
 fi
