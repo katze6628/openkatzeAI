@@ -13,7 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 QWEN = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
 MODELS = {
     QWEN: {"size": 16_600_000_000, "caps": ["completion", "tools", "thinking", "vision"], "ctx": 262144, "params": "27.8B", "quant": "Q4_K_M"},
-    "gemma4:12b": {"size": 8_000_000_000, "caps": ["completion", "tools", "vision"], "ctx": 262144, "params": "12B", "quant": "Q4_K_M"},
+    # gemma4:12b pretends not to fit completely on the graphics card (70 % in video memory)
+    "gemma4:12b": {"size": 8_000_000_000, "caps": ["completion", "tools", "vision"], "ctx": 262144, "params": "12B", "quant": "Q4_K_M", "vram": 0.7},
     "tiny:1b": {"size": 1_000_000_000, "caps": ["completion"], "ctx": 8192, "params": "1B", "quant": "Q8_0"},
 }
 LOADED = {}   # name -> num_ctx
@@ -61,7 +62,9 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/tags":
             return self._send(200, {"models": [{"name": n, "model": n, "size": m["size"]} for n, m in MODELS.items()]})
         if self.path == "/api/ps":
-            return self._send(200, {"models": [{"name": n, "model": n, "size_vram": MODELS[n]["size"], "context_length": c} for n, c in LOADED.items()]})
+            return self._send(200, {"models": [{"name": n, "model": n, "size": MODELS[n]["size"],
+                                                "size_vram": int(MODELS[n]["size"] * MODELS[n].get("vram", 1)),
+                                                "context_length": c} for n, c in LOADED.items()]})
         self._send(404, {"error": "not found"})
 
     def do_DELETE(self):
@@ -102,7 +105,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"message": {"role": "assistant", "content": text}, "done": True})
             last_user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
             after_tool = msgs and msgs[-1]["role"] == "tool"
-            done = {"done": True, "eval_count": 120, "eval_duration": 5_000_000_000}
+            prompt_tokens = sum(len(m.get("content") or "") for m in msgs) // 4 + 50
+            done = {"done": True, "eval_count": 120, "eval_duration": 5_000_000_000,
+                    "prompt_eval_count": min(prompt_tokens, (ctx or 2048) - 120)}
             if not after_tool and b.get("tools"):
                 for key, tool, args in (("list files", "list_files", {"path": "."}),
                                         ("write file", "write_file", {"path": "hello.txt", "content": "hello from the model\n"}),

@@ -113,8 +113,8 @@ Type=Application
 Name=OpenKatzeAI
 Comment=Private, offline AI chat on your own computer
 Exec=bash \"$DIR/start.sh\"
-Icon=$DIR/web/icon.svg
-Terminal=true
+Icon=$DIR/web/icon-app.svg
+Terminal=false
 Categories=Utility;"
 mkdir -p "$HOME/.local/share/applications"
 rm -f "$HOME/.local/share/applications/lokale-ai.desktop"   # from the earlier version

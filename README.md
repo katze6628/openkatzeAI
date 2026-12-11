@@ -1,15 +1,18 @@
+<p align="center"><img src="web/icon.svg" width="120" alt="The OpenKatzeAI cat"></p>
+
 # OpenKatzeAI
 
 **A private, offline AI chat that runs entirely on your own Linux computer.**
-    OpenKatzeAI isn't trying to reinvent local AI.
 
-    It's an ongoing experiment to build the local AI assistant I'd actually want to use.
+OpenKatzeAI isn't trying to reinvent local AI.
 
-    No subscriptions, no unnecessary cloud dependencies, no compromises on privacy.
+It's an ongoing experiment to build the local AI assistant I'd actually want to use.
 
-    Just keep building, improving and learning.
+No subscriptions, no unnecessary cloud dependencies, no compromises on privacy.
 
-    Because there's always room to make things better.
+Just keep building, improving and learning.
+
+Because there's always room to make things better.
 
 OpenKatzeAI gives you a ChatGPT-style chat in your browser, but the AI model
 runs on your own graphics card through [Ollama](https://ollama.com). Your
@@ -97,13 +100,24 @@ firmware and group access only become active after a restart.
 
 ## Starting and stopping
 
-- Click **OpenKatzeAI** in your applications menu or on your desktop, **or**
-- run `./start.sh` in the project folder.
+Click **OpenKatzeAI** in your applications menu or on your desktop. OpenKatzeAI
+starts quietly in the background and the chat opens in your browser at
+<http://127.0.0.1:3210>. There is no terminal window to keep open. Clicking the
+icon again simply opens the chat again.
 
-The chat opens in your browser at <http://127.0.0.1:3210>. Keep the terminal
-window open while you use it. Close it, or press `Ctrl+C`, to stop.
+From a terminal in the project folder:
 
-Want a different port? Start it with `OPENKATZEAI_PORT=4000 ./start.sh`.
+| Command | What it does |
+|---|---|
+| `./start.sh` | Start (when needed) and open the chat |
+| `./start.sh --stop` | Stop OpenKatzeAI |
+| `./start.sh --restart` | Stop and start again, for example after an update |
+| `./start.sh --foreground` | Run in the terminal and show its messages (`Ctrl+C` stops) |
+
+OpenKatzeAI uses almost no memory while you are not chatting, so you can leave
+it running. Its log is kept in `~/.local/state/openkatzeai/server.log`.
+
+Want a different port? Use `OPENKATZEAI_PORT=4000 ./start.sh`.
 
 ## Using it
 
@@ -114,12 +128,12 @@ the top, and the chat itself.
 
 | Control | What it does |
 |---|---|
-| **Model name ▾** | Choose which AI model answers. The dot shows its state: filled = loaded and ready, pulsing = loading, empty = not loaded yet. |
+| **Model name ▾** | Choose which AI model answers. The dot shows its state: filled = loaded and completely on the graphics card, half filled = loaded but partly running on the processor (slow), pulsing = loading, empty = not loaded yet. |
 | **Think** | Only shown for models that can reason before answering. On = better answers, a bit slower. Off = faster. Remembered per model. |
 | **Folder** | Let the model work with files in a folder you choose. |
 | **Web** | Let the model search the web when it needs current information. Filled = on. |
 | **Ask first / Autonomous / Fully free** | How much the model may do on its own (see [Working with your files](#working-with-your-files)). |
-| **Memory 12%** | How full the model's working memory is for this conversation. At 75 % the older part is summarised automatically so you can keep going. Click it to summarise now. |
+| **Memory 12%** | How full the model's working memory is for this conversation, using the model's own count of the conversation (hover to see the exact numbers). At 75 % the older part is summarised automatically so you can keep going. Click it to summarise now. |
 
 **Writing and reading**
 
@@ -182,6 +196,11 @@ then:
 
 You can switch in the middle of a conversation. The new model sees the whole
 conversation so far.
+
+**Does it fit on the graphics card?** After loading, OpenKatzeAI checks how much
+of the model is in video memory. If part of it has to run on the processor,
+which is many times slower, the dot becomes half filled and you get a warning
+with what to do: choose a smaller conversation memory or a smaller model.
 
 **Recommended models for a 24 GB card** (Settings → Recommended models,
 one-click download). All are released under the free **Apache 2.0** licence.
@@ -296,12 +315,14 @@ The first version of this project had a Dutch interface and was called
 | Problem | What to do |
 |---|---|
 | "Ollama is not running" | Start again via the icon, or run `sudo systemctl restart ollama`. |
-| Is the graphics card used? | Ask a question, then run `ollama ps`. It should say **100% GPU**. If it says CPU, restart the computer after installation and check with `groups` that you are in `render` and `video`. |
+| Is the graphics card used? | Look at the dot next to the model name: filled means completely on the graphics card. You can also run `ollama ps`; it should say **100% GPU**. If it says CPU, restart the computer after installation and check with `groups` that you are in `render` and `video`. |
+| "does not fit completely on the graphics card" | Choose a smaller *Conversation memory* in Settings, or a smaller model. |
 | Slow, or the model will not load | Choose a smaller *Conversation memory* in Settings (for example 8K), or a smaller model. |
 | "This model cannot use files, the web or memory" | That model has no tool support. It still answers from its own knowledge. Choose a model marked *tools* for files and web search. |
 | Images cannot be added | Choose a model marked *images*. |
 | Web search does not work | Run `python3 server.py --test-search your question` to see which search engines respond. |
-| Port 3210 is already in use | OpenKatzeAI is probably already running; open <http://127.0.0.1:3210>. Or start it on another port: `OPENKATZEAI_PORT=4000 ./start.sh`. |
+| "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look in `~/.local/state/openkatzeai/server.log`. |
+| The page says "Invalid token" | OpenKatzeAI was restarted. Reload the page. |
 | Ollama's log | `journalctl -u ollama -e` |
 
 ## How it works
@@ -321,9 +342,10 @@ The first version of this project had a Dutch interface and was called
 |---|---|
 | `server.py` | The web server, written with only the Python standard library. It serves the page, forwards model requests to Ollama, carries out the model's actions, searches the web and stores conversations. |
 | `web/index.html` | The complete interface in one file: HTML, CSS and JavaScript, including its own Markdown renderer and syntax highlighter. No libraries. |
-| `web/icon.svg` | The icon (black and white, adapts to dark mode). |
+| `web/icon.svg` | The OpenKatzeAI cat: black in light mode, white in dark mode. Used in the browser tab, the app and this README. |
+| `web/icon-app.svg` | The cat in white on a black square, for the applications menu, the desktop and notifications (visible on any background). |
 | `install.sh` | One-time installation. |
-| `start.sh` | Starts Ollama if needed, then the server. |
+| `start.sh` | Starts Ollama if needed, then the server in the background, and opens the browser. Also stops and restarts it. |
 | `tests/` | Automated tests (see below). |
 
 The server's endpoints, for the curious:
@@ -354,7 +376,7 @@ node tests/markdown_test.js
 python3 tests/e2e_test.py
 ```
 
-The browser test walks through 48 steps: security checks, moving old data,
+The browser test walks through 52 steps: security checks, moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
 tables and code, titles, regenerating and versions, regenerating with another
 model, editing, file actions with permission prompts, all three modes,
@@ -366,8 +388,9 @@ screen.
 
 1. **Private** – nothing leaves your computer unless you ask for it (web search).
 2. **Offline** – after installation it works without internet.
-3. **Free and open source** – the project and everything it depends on
-   (Python, Ollama, the recommended models) are free software or openly licensed.
+3. **Free and open source** – the project itself is GPL-3.0, and everything it
+   depends on (Python, Ollama, the recommended models) is free software or
+   openly licensed.
 4. **Own code** – no frameworks, no npm or pip packages, no CDNs. Everything is
    small enough to read.
 5. **Free to use** – no content filters in the app; you are in control.
@@ -389,7 +412,8 @@ screen.
   messages, your own instructions, reply-language setting, keyboard shortcuts.
 - **Answers on screen**: own Markdown renderer with tables, quotes and nested
   lists, and own black-and-white syntax highlighting.
-- **Design**: plain black and white, no emoji or decorative icons.
+- **Design**: plain black and white, no emoji or decorative icons, and an own
+  cat mascot (a simple silhouette drawn for this project).
 - **Files**: new `edit_file` and `search_files` actions; Stop really ends
   running commands; three autonomy modes including *Fully free*.
 - **Storage**: conversations stored as files on disk instead of in the browser;
@@ -399,8 +423,13 @@ screen.
   the home network.
 - **Scripts**: `install.sh` and `start.sh` in English, new shortcut name, one
   model on the graphics card at a time.
-- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 48-step
+- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 52-step
   browser test.
+- **Basics made more reliable**: the memory meter uses the model's real token
+  count; a warning when a model does not fit on the graphics card; no
+  terminal window (start, stop and restart from the icon or `start.sh`); the
+  folder picker always uses the folder you typed and tells you when it does
+  not exist.
 
 ### Initial version (*Lokale AI*)
 
@@ -410,9 +439,10 @@ screen.
 
 ## License
 
-No licence has been chosen yet. Until one is added, the code is "all rights
-reserved" by default, which means others may look at it but not reuse it. To
-make the project free software that anyone may use, change and share, add a
-licence file, for example the [MIT License](https://choosealicense.com/licenses/mit/)
-(short and permissive) or the [GNU GPL v3](https://choosealicense.com/licenses/gpl-3.0/)
-(changes must stay open source).
+OpenKatzeAI is free software, released under the
+[GNU General Public License v3.0](LICENSE).
+
+In plain words: you may use, study, share and change it, also commercially.
+If you share a changed version, you must share it under the same licence and
+include the source code, so it stays free for everyone. There is no warranty.
+See the [LICENSE](LICENSE) file for the exact terms.
