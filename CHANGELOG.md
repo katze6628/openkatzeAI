@@ -3,6 +3,36 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.1.0 – 11 December 2026
+
+- **The same settings in every browser.** Settings are now stored on disk
+  (`~/.local/state/openkatzeai/settings.json`). Every browser you open
+  OpenKatzeAI in gets them, and the backups include them. The browser keeps a
+  copy for when the server cannot be reached.
+- **Sources under answers.** When the model used the web, the pages behind the
+  answer are listed under it, numbered: pages it read, and search results it
+  links to (or the first results if it links to none). They open in a new tab.
+- **Continue.** After an answer that was cut off (conversation memory full),
+  that you stopped, or that reached the step limit, a *Continue* button lets
+  the model go on where it stopped.
+- **Offline mode** (Settings). Nothing is sent to the internet: no web search,
+  no web pages, no model downloads, no updates (`./start.sh --update` refuses
+  too), and commands get no network. The server enforces it from the settings
+  on disk, not only the page. An *Offline* chip shows it; one click switches it
+  off. `--check` skips its internet tests.
+- **Delete all conversations** (Settings → Your data). It closes and deletes
+  every conversation at once, with their previous versions, optionally also
+  from the automatic backups, and takes the model out of the graphics card.
+- **Delete all my data…** removes conversations, memory, automatic backups, the
+  network list and the settings, and optionally all downloaded models. You
+  type *delete* to confirm.
+- **`./uninstall.sh`** removes OpenKatzeAI step by step and asks before
+  everything that touches your data (pressing Enter keeps it). It can also
+  delete models and uninstall Ollama itself, with the steps from Ollama's
+  documentation.
+- Fixed: the confirm colour of *Stop OpenKatzeAI* used a colour variable that
+  does not exist.
+
 ## 1.0.0 – 11 December 2026
 
 The first numbered release.

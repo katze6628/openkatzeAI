@@ -23,7 +23,8 @@
     <button id="modelBtn" class="model-btn" title="Choose a model"><span class="dot"></span><span class="name">Choose a model</span><span class="caret">▾</span></button>
     <button id="thinkBtn" class="chip" hidden><span>Think</span></button>
     <button id="folderBtn" class="chip"><span>Folder</span></button>
-    <button id="webBtn" class="chip"><span>Web</span></button>
+<button id="offlineBtn" class="chip on" hidden title="Offline mode is on: nothing is sent to the internet. Click to switch it off."><span>Offline</span></button>
+        <button id="webBtn" class="chip"><span>Web</span></button>
     <button id="modeBtn" class="chip"><span>Ask first</span></button>
     <div class="spacer"></div>
     <span id="status"></span>
@@ -75,6 +76,29 @@
   <div class="dhead"><h2 id="newsTitle">What is new</h2><button data-close>×</button></div>
   <div class="dbody"><div id="newsBody" class="content"></div>
     <p class="explain" style="margin-top:14px">Not happy with this version? <code>./start.sh --rollback</code> goes back to the version you had.</p>
+  </div>
+</dialog>
+
+<!-- Delete all my data -->
+<dialog id="wipeDialog">
+  <div class="dhead"><h2>Delete all my data?</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <p>This deletes, for good:</p>
+    <ul class="explain">
+      <li>all conversations (and their previous versions)</li>
+      <li>the memory</li>
+      <li>the automatic backups</li>
+      <li>the network activity list</li>
+      <li>your settings (model choice, instructions, folder, …), here and on disk</li>
+    </ul>
+    <label class="inline"><input type="checkbox" id="wipeModels"> also delete all downloaded models <span id="wipeModelsSize"></span></label>
+    <p class="explain">Backups you downloaded yourself (for example on a USB stick) are not touched. The program stays installed; to remove it too, run <code>./uninstall.sh</code>.</p>
+    <label class="field"><span>Type <b>delete</b> to confirm</span><input type="text" id="wipeConfirm" autocomplete="off" spellcheck="false"></label>
+    <div class="row2" style="margin-top:14px;justify-content:flex-end">
+      <button class="btn" data-close>Cancel</button>
+      <button class="btn danger" id="wipeYes" disabled>Delete everything</button>
+    </div>
+    <p class="explain" id="wipeStatus"></p>
   </div>
 </dialog>
 
@@ -132,6 +156,10 @@
         <option value="65536">Huge (64K)</option>
       </select></label>
 
+    <h3>Offline mode</h3>
+    <label class="field"><span>Offline mode<small>Nothing is sent to the internet: no web search, no web pages, no model downloads, no updates, and commands get no network. The server enforces this, not only this page. Only commands in Fully free (no sandbox) cannot be stopped.</small></span>
+      <input type="checkbox" id="optOffline"></label>
+
     <h3>Commands</h3>
     <p class="explain">In Ask first and Autonomous, commands run in a sandbox: they can only change the chosen folder, your home folder is hidden and the rest of the system is read-only. Fully free has no sandbox.</p>
     <label class="field"><span>Commands may use the internet<small>For example to download packages (pip, npm, git clone). Off by default.</small></span>
@@ -155,6 +183,16 @@
       <button class="btn" id="memoryClear">Clear</button>
       <button class="btn primary" id="memorySave">Save</button>
     </div>
+
+    <h3>Your data</h3>
+    <p class="explain">Close and delete every conversation at once. They are also removed from the graphics card, where the last conversation is kept for speed.</p>
+    <div class="row2">
+      <button class="btn danger" id="deleteChatsBtn">Delete all conversations</button>
+      <label class="inline"><input type="checkbox" id="deleteChatsBackups"> also from the automatic backups</label>
+      <span class="explain" id="deleteChatsStatus" style="margin:0;flex:1"></span>
+    </div>
+    <p class="explain" style="margin-top:12px">Or remove everything OpenKatzeAI has stored about you, and start fresh.</p>
+    <div class="row2"><button class="btn danger" id="wipeBtn">Delete all my data…</button></div>
 
     <h3>Backup</h3>
     <p class="explain">Save all conversations, the memory and these settings in one file, for example on a USB stick. Restoring adds what is missing and updates what is newer; it never deletes anything.</p>

@@ -63,6 +63,11 @@ class H(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
     def do_GET(self):
+        if self.path.startswith("/search?"):          # also plays a SearXNG instance (format=json)
+            return self._send(200, {"results": [
+                {"title": "Debian 13 release notes", "url": "https://www.debian.org/releases/trixie/", "content": "Debian 13 trixie"},
+                {"title": "Trixie on Wikipedia", "url": "https://en.wikipedia.org/wiki/Debian_version_history", "content": "History"},
+                {"title": "Unused result", "url": "https://example.org/unused", "content": "Not linked"}]})
         if self.path == "/api/version":
             return self._send(200, {"version": VERSION})
         if self.path == "/api/tags":
@@ -136,11 +141,16 @@ class H(BaseHTTPRequestHandler):
                                         ("edit file", "edit_file", {"path": "hello.txt", "old_text": "hello", "new_text": "goodbye"}),
                                         ("run slow", "run_command", {"command": "sleep 20; echo late"}),
                                         ("delete it", "run_command", {"command": "rm hello.txt"}),
-                                        ("read the web", "fetch_url", {"url": "http://127.0.0.1:9/"})):
+                                        ("read the web", "fetch_url", {"url": "http://127.0.0.1:9/"}),
+                                        ("search the web", "web_search", {"query": "debian trixie"})):
                     if key in last_user.lower():
                         return self._stream([{"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": tool, "arguments": args}}]}}, done])
+            if after_tool and "search the web" in last_user.lower():
+                return self._stream([{"message": {"content": "Debian 13 is trixie, see https://www.debian.org/releases/trixie/ for details."}}, done])
             if after_tool:
                 return self._stream([{"message": {"content": "Done. Result was: " + msgs[-1]["content"][:60]}}, done])
+            if "long answer" in last_user.lower():         # runs out of room: Ollama ends with done_reason "length"
+                return self._stream([{"message": {"content": "This answer is cut off in the mid"}}, dict(done, done_reason="length")])
             if "slow" in last_user.lower():
                 return self._stream([{"message": {"content": "word "}} for _ in range(400)], 0.05)
             parts = []

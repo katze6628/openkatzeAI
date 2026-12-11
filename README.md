@@ -39,18 +39,19 @@ loaded from the internet.
 9. [Where your data lives](#where-your-data-lives)
 10. [Backup](#backup)
 11. [Updating](#updating)
-12. [Web search and your own search engine](#web-search-and-your-own-search-engine)
-13. [Speed](#speed)
-14. [Upgrading from the earlier version](#upgrading-from-the-earlier-version)
-15. [Troubleshooting](#troubleshooting)
-16. [How it works](#how-it-works)
-17. [Running the tests](#running-the-tests)
-18. [Making a release](#making-a-release)
-19. [Project principles](#project-principles)
-20. [Roadmap](#roadmap)
-21. [Changelog](#changelog)
-22. [Licences of everything it uses](#licences-of-everything-it-uses)
-23. [License](#license)
+12. [Uninstalling](#uninstalling)
+13. [Web search and your own search engine](#web-search-and-your-own-search-engine)
+14. [Speed](#speed)
+15. [Upgrading from the earlier version](#upgrading-from-the-earlier-version)
+16. [Troubleshooting](#troubleshooting)
+17. [How it works](#how-it-works)
+18. [Running the tests](#running-the-tests)
+19. [Making a release](#making-a-release)
+20. [Project principles](#project-principles)
+21. [Roadmap](#roadmap)
+22. [Changelog](#changelog)
+23. [Licences of everything it uses](#licences-of-everything-it-uses)
+24. [License](#license)
 
 ---
 
@@ -152,6 +153,7 @@ From a terminal in the project folder:
 | `./start.sh --update` | Install the newest release from GitHub and restart (see [Updating](#updating)) |
 | `./start.sh --rollback` | Go back to the version you had before the last update |
 | `./start.sh --version` | Show which version you have |
+| `./uninstall.sh` | Remove OpenKatzeAI (see [Uninstalling](#uninstalling)) |
 
 OpenKatzeAI uses almost no memory while you are not chatting, so you can leave
 it running. Its log is kept in `~/.local/state/openkatzeai/server.log`.
@@ -171,6 +173,7 @@ the top, and the chat itself.
 | **Think** | Only shown for models that can reason before answering. On = better answers, a bit slower. Off = faster. Remembered per model. |
 | **Folder** | Let the model work with files in a folder you choose. |
 | **Web** | Let the model search the web when it needs current information. Filled = on. |
+| **Offline** | Only shown when *Offline mode* is on (Settings): nothing is sent to the internet. Click it to switch offline mode off. |
 | **Ask first / Autonomous / Fully free** | How much the model may do on its own (see [Working with your files](#working-with-your-files)). |
 | **Memory 12%** | How full the model's working memory is for this conversation, using the model's own count of the conversation (hover to see the exact numbers). At 75 % the older part is summarised automatically so you can keep going. Click it to summarise now. |
 
@@ -189,9 +192,16 @@ the top, and the chat itself.
   button and black-and-white syntax highlighting.
 - Under every answer you see which model wrote it, how fast it was, and how
   long it took before the first word.
+- **Sources.** When the model used the web, the pages behind the answer are
+  listed under it, numbered, like cloud assistants do: pages it read, and the
+  search results it links to (or, if it links to none, the first results it
+  got). Click one to open it in a new tab.
 
 **Under the last answer**
 
+- **Continue** appears when an answer was cut off because the conversation
+  memory was full, when you stopped it, or when the model reached the
+  maximum number of steps. One click lets the model go on where it stopped.
 - **Regenerate** writes a new answer to the same question. Use **‹ 1 / 3 ›**
   to switch between the versions.
 - **Other model ▾** writes a new answer with a different model, which is handy
@@ -224,6 +234,21 @@ the top, and the chat itself.
 - **Your instructions**: tell the model who you are and how it should behave.
   These are added to every conversation and take priority over everything
   else.
+- **Offline mode**: nothing is sent to the internet. No web search, no web
+  pages, no model downloads, no updates, and commands get no network. The
+  server enforces this (it refuses such requests), not only the page. Only
+  commands in *Fully free* mode, which has no sandbox, cannot be stopped.
+- **Your data**: *Delete all conversations* closes and deletes every
+  conversation at once (with their previous versions; tick *also from the
+  automatic backups* to remove them there too). They are also taken out of
+  the graphics card, where the last conversation is kept for speed.
+  *Delete all my data…* removes everything OpenKatzeAI stored about you:
+  conversations, memory, automatic backups, the network list and your
+  settings, and if you tick it, all downloaded models. You type **delete** to
+  confirm. Backups you downloaded yourself are not touched.
+
+Your settings are stored on disk, so every browser you use has the same
+settings, and they are part of the backups.
 - **Web search**: whether your own search engine is running, and optionally
   the address of another SearXNG.
 - **Memory**: facts the model remembered between conversations. Every new
@@ -382,14 +407,13 @@ Everything is stored as ordinary files that you can open, copy and back up:
 | Conversations | `conversations/` next to the program, one `.json` file per conversation |
 | The model's memory | `memory.md` next to the program (plain text) |
 | Models | Ollama's own folder (`/usr/share/ollama/.ollama/models` for the system service) |
-| Settings | Your browser's local storage (and in every backup) |
+| Settings | `~/.local/state/openkatzeai/settings.json` (the same in every browser; the browser keeps a copy) |
 | Your own search engine | `~/.local/share/openkatzeai/searxng/` (program and `settings.yml`) |
 | Logs | `~/.local/state/openkatzeai/` (`server.log`, `searxng.log`) |
 | Network activity | `~/.local/state/openkatzeai/network.log` (one line per connection) |
 | Sign-in secret | `~/.local/state/openkatzeai/secret` and `launch-url` (delete `secret` to sign out every browser) |
 | Automatic daily backups (last 7) | `~/.local/state/openkatzeai/backups/auto-<date>.json.gz` |
 | Previous version of each conversation | `conversations/.<id>.json.bak` |
-| A copy of your settings (for the automatic backups) | `~/.local/state/openkatzeai/settings.json` |
 | The version before the last update (for `--rollback`) | `~/.local/state/openkatzeai/previous-version` |
 | Backups made before an update | `~/.local/state/openkatzeai/backup-before-update-<date>.tar.gz` |
 
@@ -450,6 +474,26 @@ changed, and the app shows the notes of the new version once.
 - **When you changed project files yourself**, the update stops and lists
   them, so nothing is lost.
 - **Your own search engine** is updated at the same time.
+
+## Uninstalling
+
+```bash
+./uninstall.sh
+```
+
+It asks before every step; just pressing Enter keeps your data:
+
+1. stops OpenKatzeAI, removes the shortcuts and your own search engine;
+2. asks whether to delete your conversations, memory, backups and logs
+   (default: keep);
+3. asks whether to delete your downloaded models (default: keep);
+4. asks whether to remove the Ollama settings OpenKatzeAI added (default: yes);
+5. asks whether to uninstall Ollama itself, with the steps from Ollama's own
+   documentation (default: keep, other programs may use it);
+6. if your data was deleted, asks whether to delete the program folder too.
+
+Packages such as curl, git, bubblewrap and the graphics firmware stay, because
+other programs use them too.
 
 ## Web search and your own search engine
 
@@ -619,7 +663,9 @@ The server's endpoints, for the curious:
 | `GET /app/version` | The version and its notes from CHANGELOG.md |
 | `GET /app/gpu` | Total and used video memory (for the automatic conversation memory) |
 | `GET /app/backups` · `POST /app/backups/now` · `POST /app/backups/restore` | List, make or restore automatic backups |
-| `POST /app/settings` | Keep a copy of the settings for the automatic backups |
+| `GET/POST /app/settings` | Read or save the settings (on disk, so the same in every browser) |
+| `POST /app/delete-all-conversations` | Delete every conversation (optionally also from the automatic backups) |
+| `POST /app/delete-all-data` | Delete conversations, memory, backups, network list and settings |
 | `POST /app/extract` | Convert an attached PDF, Word or OpenDocument file to text |
 
 ## Running the tests
@@ -641,7 +687,10 @@ python3 tests/e2e_test.py
 THROTTLE=6 python3 tests/e2e_test.py
 ```
 
-`python3 -m unittest discover -s tests` also runs `tests/test_update.py`: it
+`python3 -m unittest discover -s tests` also runs `tests/test_uninstall.py`
+(the real `uninstall.sh` in a temporary home folder: saying no changes
+nothing, Enter keeps data and models, and removing everything) and
+`tests/test_update.py`: it
 builds a local stand-in for GitHub with releases and runs the real
 `./start.sh --update`, `--update --latest`, `--rollback` and `--version`
 against it (newest release, version order 1.10 > 1.9, no going back in time,
@@ -653,7 +702,9 @@ red cross next to each commit). The server unit tests include the sandbox (only 
 hidden, the system is read-only, no network, Stop kills it) when bubblewrap is
 installed, the automatic backups (private, once a day, the newest 7, restore)
 and the previous version of a damaged conversation. The browser test walks
-through 101 steps: security checks (sign-in
+through 119 steps (including sources under answers, Continue, offline mode
+enforced by the server, the same settings in a second browser, deleting all
+conversations, and deleting all data): security checks (sign-in
 link, token, no cookies, a browser that is not signed in, private file
 permissions), moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
