@@ -3,6 +3,35 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.5.0 – 11 December 2026
+
+**Experimental (risky on purpose).** A new part of the settings with proofs of
+concept that are off until you tick *I understand the risks*. A red label at
+the top shows while one is on, and one click switches all off. Every action is
+logged, and the server enforces it all.
+
+- **Browser with your own sign-ins.** The model controls a real Chromium with
+  a profile of its own, in which you sign in once. It opens, reads (visible
+  text and numbered elements), clicks, types, chooses, presses keys, scrolls
+  and goes back, and follows new tabs. It does not ask first. It is controlled
+  over a private pipe, not a network port, and the browser's own background
+  connections are switched off. A password typed into a page is never shown to
+  the model.
+- **The model writes its own tools** in Python and uses them right away
+  (`my_<name>`), running like commands (in the sandbox outside *Fully free*).
+- **Root mode**: commands as root after you unlock with your password, which
+  stays only in memory for 15 minutes; it asks before each root command except
+  in *Fully free*.
+- **The model manages its own models**: list, download, delete, switch.
+- **Background agents**: a goal plus a time limit of your choice; the model
+  works on the server until done, out of time, stuck or stopped, also with the
+  page closed. Its work shows as a conversation, and a desktop notification
+  says when it ends.
+- New `browser.py` (Chrome DevTools Protocol over a pipe, standard library
+  only).
+- New tests: `tests/test_experiments.py` (16 tests, including a real headless
+  browser) and 10 more browser-test steps.
+
 ## 1.4.0 – 11 December 2026
 
 Security, privacy and free software.
@@ -19,6 +48,11 @@ Security, privacy and free software.
   - Some broken requests (valid JSON that is not an object, or too large)
     dropped the connection instead of answering. Every request now goes
     through one safety net that answers with a clear error.
+- **A clear message when the computer blocks the sandbox.** If bubblewrap is
+  installed but not allowed to make a sandbox (as on Ubuntu 24.04 and newer, or
+  in some containers), commands now explain that and point to
+  `./start.sh --check`, instead of showing bubblewrap's own error. Found by the
+  new Debian 13 test run.
 - **Hidden text on web pages is left out** before the model reads a page:
   elements hidden from visitors (`display:none`, `hidden`, `aria-hidden`,
   zero font size, zero opacity, templates) and invisible characters

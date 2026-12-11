@@ -574,6 +574,52 @@ try:
         check("network list can be cleared", not os.path.exists(os.path.join(STATE, "openkatzeai", "network.log")))
         page.keyboard.press("Escape")
 
+        # Experiments: only after "I understand", with a red label and a kill switch
+        open_settings(page)
+        check("experiments are all off at first", page.locator("#expList .exprow.on").count() == 0 and not page.is_visible("#expChip"))
+        page.click("#expList .exprow:has-text('writes its own tools') button")
+        page.wait_for_selector("#riskDialog[open]")
+        check("switching on needs the 'I understand' tick", page.is_disabled("#riskYes") and "What can go wrong" in page.inner_text("#riskDialog"))
+        page.screenshot(path=f"{SHOTS}/08_risk_dialog.png")
+        page.check("#riskOk")
+        page.click("#riskYes")
+        page.wait_for_selector("#expChip:not([hidden])", timeout=5000)
+        check("a red label shows while an experiment is on", "1 on" in page.inner_text("#expChip"))
+        check("its actions are offered to the model", page.evaluate("() => toolList().some(t => t.function.name === 'create_tool')"))
+        for name in ("Background agents", "Root mode"):
+            page.click(f"#expList .exprow:has-text('{name}') button")
+            page.check("#riskOk"); page.click("#riskYes")
+            page.wait_for_function(f"() => document.querySelector('#expChip').textContent.includes('on') && [...document.querySelectorAll('#expList .exprow.on')].some(r => r.textContent.includes('{name}'))", timeout=5000)
+        check("root mode asks for the password to unlock", page.is_visible("#rootPw"))
+        page.screenshot(path=f"{SHOTS}/09_experiments_on.png")
+        log = json.loads(raw("app/experiments/log", {"X-Token": secret})[1])["entries"]
+        check("switching on is logged", sum("Switched ON" in e["what"] for e in log) == 3, str(log)[:200])
+        code, body = raw("app/settings", {"X-Token": secret, "Content-Type": "application/json"}, b'{"experiments": {"browser": true}}')
+        check("the settings route cannot switch experiments on (only after 'I understand')",
+              not json.load(open(os.path.join(STATE, "openkatzeai", "settings.json")))["experiments"].get("browser"))
+        page.keyboard.press("Escape")
+
+        # A background agent, started from the chat
+        page.click("#modelBtn"); page.click("#popup .item:has-text('Huihui-Qwen3.8')")
+        page.click("#newChat")
+        page.click("#agentBtn")
+        page.fill("#input", "agent test: write agent.txt please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector("#agentDialog[open]")
+        page.fill("#agentTime", "5"); page.select_option("#agentUnit", "1")
+        page.click("#agentStart")
+        page.wait_for_selector("text=Done: agent.txt is written.", timeout=20000)
+        check("the background agent reaches its goal and its work shows as a conversation",
+              open(os.path.join(WORK, "agent.txt")).read() == "made by the agent\n" and page.evaluate("() => current.agent === true"))
+        check("the agent conversation is in the list", "Agent: agent test" in page.inner_text("#chatList"))
+
+        # Kill switch
+        page.click("#expChip")
+        page.click("#popup .item:has-text('Switch all off')")
+        page.wait_for_selector("#expChip", state="hidden", timeout=5000)
+        check("'Switch all off' switches everything off", not any(json.loads(raw("app/experiments", {"X-Token": secret})[1])["experiments"].values())
+              and page.evaluate("() => !toolList().some(t => t.function.name === 'create_tool')"))
+
         # Delete all conversations at once
         open_settings(page)
         n_before = page.evaluate("() => chatIndex.length")

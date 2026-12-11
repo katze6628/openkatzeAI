@@ -35,23 +35,24 @@ loaded from the internet.
 5. [Using it](#using-it)
 6. [Models: choosing, switching, downloading](#models-choosing-switching-downloading)
 7. [Working with your files](#working-with-your-files)
-8. [Privacy and freedom](#privacy-and-freedom)
-9. [Where your data lives](#where-your-data-lives)
-10. [Backup](#backup)
-11. [Updating](#updating)
-12. [Uninstalling](#uninstalling)
-13. [Web search and your own search engine](#web-search-and-your-own-search-engine)
-14. [Speed](#speed)
-15. [Troubleshooting](#troubleshooting)
-16. [How it works](#how-it-works)
-17. [Running the tests](#running-the-tests)
-18. [Making a release](#making-a-release)
-19. [Security](#security)
-20. [Project principles](#project-principles)
-21. [Roadmap](#roadmap)
-22. [Changelog](#changelog)
-23. [Licences of everything it uses](#licences-of-everything-it-uses)
-24. [License](#license)
+8. [Experimental (risky on purpose)](#experimental-risky-on-purpose)
+9. [Privacy and freedom](#privacy-and-freedom)
+10. [Where your data lives](#where-your-data-lives)
+11. [Backup](#backup)
+12. [Updating](#updating)
+13. [Uninstalling](#uninstalling)
+14. [Web search and your own search engine](#web-search-and-your-own-search-engine)
+15. [Speed](#speed)
+16. [Troubleshooting](#troubleshooting)
+17. [How it works](#how-it-works)
+18. [Running the tests](#running-the-tests)
+19. [Making a release](#making-a-release)
+20. [Security](#security)
+21. [Project principles](#project-principles)
+22. [Roadmap](#roadmap)
+23. [Changelog](#changelog)
+24. [Licences of everything it uses](#licences-of-everything-it-uses)
+25. [License](#license)
 
 ---
 
@@ -374,6 +375,38 @@ File actions can never reach outside the chosen folder.
   and `sudo`. OpenKatzeAI asks you to confirm when you switch it on. Only use
   this when you trust the model and what you asked for.
 
+## Experimental (risky on purpose)
+
+*Settings → Experimental (risky)* holds proofs of concept that are **risky on
+purpose**. Each one is off until you read what can go wrong and tick *I
+understand the risks*. While one is on, a **red label** shows at the top;
+click it to switch one or **all** off (that also stops running agents, closes
+the browser and locks root mode). Everything they do is written to the
+experiment log (*Show the experiment log*), and their internet use to
+*Network activity*. The server enforces all of this: an experiment's actions
+are refused while it is off, and the normal settings route cannot switch one
+on.
+
+| Experiment | What it does | What can go wrong |
+|---|---|---|
+| **Browser with your own sign-ins** | The model uses a real Chromium with a profile of its own, in which you sign in once to the sites it may use (*Open the browser to sign in*). It opens pages, reads them (visible text plus a numbered list of links, buttons and fields), clicks, types, chooses and presses keys, and follows new tabs. **It does not ask first**, also not before sending, buying or deleting. | It acts as you on your real accounts. A web page can hide instructions for AI models. What it sees (your mail, your orders) goes to the model on this computer. |
+| **The model writes its own tools** | The model writes a Python tool (`create_tool`) and uses it right away as `my_<name>`, also in later conversations, until it or you delete it. Tools run like commands: in the sandbox in *Ask first* and *Autonomous*. | Code nobody checked; in *Fully free* without the sandbox. |
+| **Root mode (sudo)** | The model can run commands as root (`run_root_command`), outside the sandbox, after you unlock it with your password. The password stays **only in memory**, for 15 minutes, is never written down or shown to the model, and sudo's own login cache is not used. It asks before every root command, except in *Fully free*. | One wrong command can break your system. |
+| **The model manages its own models** | It lists, downloads, deletes and switches models; after `switch_model` the next step runs on the other model. | Gigabytes of downloads, deleted models, models with any licence. |
+| **Background agents** | Switch on the **Agent** chip, type a goal and send it, and choose a time limit (minutes, hours or days). The model then works on it **on the server**, also when you close the page, until the goal is reached, the time is up, it gets stuck (the same action three times, a model without tools, repeated errors) or you stop it. Its work is a normal conversation that updates while you watch; a desktop notification says when it ends. | Nobody watches; it never asks for permission. |
+
+How the browser is controlled: through the Chrome DevTools Protocol over a
+private pipe (`--remote-debugging-pipe`), not a network port, so no other
+program or user can take it over. The browser's own background connections
+(updates, field trials, sync, crash reports, …) are switched off, so it only
+visits the sites that are opened. Its profile is in
+`~/.local/state/openkatzeai/browser-profile` (only you can read it); *Delete
+its profile* signs you out everywhere. It needs Chromium:
+`sudo apt install chromium`.
+
+Not built, on purpose: anything aimed at other people or other people's
+systems (scanning networks, breaking in, evading detection).
+
 ## Privacy and freedom
 
 - **No cloud.** The model runs on your graphics card. The page and the server
@@ -445,6 +478,9 @@ Everything is stored as ordinary files that you can open, copy and back up:
 | Logs | `journalctl --user -u openkatzeai` (with systemd), otherwise `~/.local/state/openkatzeai/server.log`; SearXNG: `searxng.log` there (both kept below 5 MB) |
 | The service file (start at login, restart after a crash) | `~/.config/systemd/user/openkatzeai.service` |
 | Network activity | `~/.local/state/openkatzeai/network.log` (one line per connection) |
+| Experiment log | `~/.local/state/openkatzeai/experiments.log` |
+| The browser profile (experiment) | `~/.local/state/openkatzeai/browser-profile/` |
+| Self-made tools (experiment) | `~/.local/state/openkatzeai/tools/` |
 | Sign-in secret | `~/.local/state/openkatzeai/secret` and `launch-url` (delete `secret` to sign out every browser) |
 | Automatic daily backups (last 7) | `~/.local/state/openkatzeai/backups/auto-<date>.json.gz` |
 | Previous version of each conversation | `conversations/.<id>.json.bak` |
@@ -699,6 +735,10 @@ The server's endpoints, for the curious:
 | `GET /app/gpu` | Total and used video memory (for the automatic conversation memory) |
 | `GET /app/backups` · `POST /app/backups/now` · `POST /app/backups/restore` | List, make or restore automatic backups |
 | `GET/POST /app/autostart` | Whether OpenKatzeAI starts at login, and switching it |
+| `GET /app/experiments` · `POST /app/experiments` · `POST /app/experiments/all-off` · `GET /app/experiments/log` | The experiments: their state, switching one, switching all off, the log |
+| `POST /app/agents` · `POST /app/agents/<id>/stop` | Start or stop a background agent |
+| `POST /app/root/unlock` · `POST /app/root/lock` | Root mode: unlock with the password (kept in memory for 15 minutes) or lock |
+| `POST /app/browser/show` · `/close` · `/forget` | The experiment's browser: open it to sign in, close it, delete its profile |
 | `GET/POST /app/settings` | Read or save the settings (on disk, so the same in every browser) |
 | `POST /app/delete-all-conversations` | Delete every conversation (optionally also from the automatic backups) |
 | `POST /app/delete-all-data` | Delete conversations, memory, backups, network list and settings |
@@ -727,6 +767,16 @@ On GitHub, `tests/systemd_test.sh` also runs OpenKatzeAI as a real systemd
 user service: start, automatic restart after `kill -9`, *Stop OpenKatzeAI*
 staying stopped, start at login from the app and from `start.sh`, the journal,
 stop and restart.
+
+`tests/test_experiments.py` tests every experiment: switching on and off and
+the log; self-made tools (also that they cannot see your home folder in the
+sandbox); root mode with a stand-in sudo (locked until unlocked, wrong password
+refused, the password never written anywhere, expiry, locking when switched
+off); managing models; background agents (reaching the goal, getting stuck,
+stopping, the time limit, a model without tools); and the browser with a real
+headless Chromium on a small test site (reading like a visitor, hidden text
+left out, typing, submitting, signing in without the password ever shown to
+the model, new tabs, going back, switching off and offline mode).
 
 `tests/test_attacks.py` starts the real server and attacks it: requests
 without or with a wrong token, foreign host names, broken and huge requests,
@@ -835,6 +885,7 @@ is drawn for this project. Everything it installs or uses:
 | SearXNG (optional, own search engine) | AGPL-3.0 | ✅ |
 | SearXNG's Python packages | Various free licences (BSD, MIT, Apache, …) | ✅ |
 | bubblewrap (command sandbox) | LGPL-2.1-or-later | ✅ |
+| Chromium (only for the browser experiment, optional) | BSD-3-Clause and others | ✅ |
 | poppler-utils (`pdftotext`, PDF reading) | GPL | ✅ |
 | curl, git, pciutils, zstd | Free licences | ✅ |
 | Recommended models: Qwen3.8 27B, Gemma 4 (original and uncensored versions) | Apache-2.0 | ✅ open weights |

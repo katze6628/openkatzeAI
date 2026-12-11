@@ -571,6 +571,17 @@ def stop_commands():
 
 SANDBOX_HINT = ("Commands run in a sandbox, and the sandbox program (bubblewrap) is missing. "
                 "Install it with:  sudo apt install bubblewrap   (or switch to the Fully free mode, which has no sandbox).")
+SANDBOX_BLOCKED = ("Commands run in a sandbox, but this computer does not allow bubblewrap to make one (unprivileged "
+                   "user namespaces are switched off, as on Ubuntu 24.04 and newer). Run ./start.sh --check for the "
+                   "command that allows it, or switch to the Fully free mode, which has no sandbox.")
+_sandbox_ok = {"when": 0, "ok": False}
+
+
+def sandbox_allowed():
+    """sandbox_works(), remembered for a minute (it starts a tiny sandbox to find out)."""
+    if time.time() - _sandbox_ok["when"] > 60:
+        _sandbox_ok.update(when=time.time(), ok=sandbox_works())
+    return _sandbox_ok["ok"]
 
 
 def sandbox_command(base, cmd, network=False):
@@ -612,13 +623,30 @@ def tool_run_command(base, args):
     cmd = args.get("command")
     if not cmd:
         raise ToolError("No command given.")
-    argv = sandbox_command(base, cmd, bool(args.get("_network"))) if args.get("_sandbox", True) else ["bash", "-lc", cmd]
+    if args.get("_sandbox", True):
+        argv = sandbox_command(base, cmd, bool(args.get("_network")))     # raises SANDBOX_HINT without bubblewrap
+        if not sandbox_allowed():
+            raise ToolError(SANDBOX_BLOCKED)
+    else:
+        argv = ["bash", "-lc", cmd]
+    return run_process(argv, base)
+
+
+def run_process(argv, cwd, stdin=None, env=None):
+    """Runs a program (a command, a self-made tool, a root command) the same way: in a process group that Stop
+    can end, with a time limit, keeping only the start and the end of very long output."""
     try:
-        p = subprocess.Popen(argv, cwd=base, stdin=subprocess.DEVNULL,
+        p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             start_new_session=True)
+                             start_new_session=True, env=env)
     except OSError as e:
         raise ToolError(f"Could not start the command: {e}")
+    if stdin is not None:
+        try:
+            p.stdin.write(stdin)
+            p.stdin.close()
+        except OSError:
+            pass
     with _running_lock:
         _running.add(p)
     # Read the output while it comes, but only keep the beginning and the end, so a command that prints
@@ -1256,6 +1284,526 @@ TOOLS = {
 FOLDER_TOOLS = {"list_files", "read_file", "search_files", "write_file", "edit_file", "run_command"}
 
 
+# ---------------------------------------------------------------------------
+# Experiments: risky features, off by default. Each one is switched on in Settings after an explicit
+# "I understand the risks"; the server only offers an experiment's actions while it is on, logs every
+# action in experiments.log, and "Switch all off" (or switching one off) stops what it was doing.
+# ---------------------------------------------------------------------------
+EXPERIMENTS = {
+    "browser": "Browser with your own sign-ins",
+    "tools": "The model writes its own tools",
+    "root": "Root mode (sudo)",
+    "models": "The model manages its own models",
+    "agent": "Background agents",
+}
+
+
+def experiments():
+    try:
+        with open(settings_copy_path(), encoding="utf-8") as f:
+            saved = json.load(f).get("experiments") or {}
+    except (OSError, ValueError, AttributeError):
+        saved = {}
+    return {k: saved.get(k) is True for k in EXPERIMENTS}
+
+
+def experiment_on(name):
+    return experiments().get(name, False)
+
+
+def exp_log(what, detail=""):
+    """Every experimental action, with time: Settings > Experimental > Show the log."""
+    line = json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "what": what, "detail": str(detail)[:500]}, ensure_ascii=False)
+    with _net_lock:
+        try:
+            private_dir(STATE_DIR)
+            fd = os.open(os.path.join(STATE_DIR, "experiments.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+
+
+def exp_log_read(limit=300):
+    try:
+        with open(os.path.join(STATE_DIR, "experiments.log"), encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()[-limit:]
+    except FileNotFoundError:
+        return []
+    out = []
+    for line in reversed(lines):
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def set_experiment(name, on):
+    if name not in EXPERIMENTS:
+        raise ToolError("Unknown experiment.")
+    private_dir(STATE_DIR)
+    try:
+        with open(settings_copy_path(), encoding="utf-8") as f:
+            settings = json.load(f)
+        if not isinstance(settings, dict):
+            settings = {}
+    except (OSError, ValueError):
+        settings = {}
+    current = settings.get("experiments") if isinstance(settings.get("experiments"), dict) else {}
+    current[name] = bool(on)
+    settings["experiments"] = current
+    safe_write(settings_copy_path(), json.dumps(settings, ensure_ascii=False), private=True)
+    exp_log(("Switched ON: " if on else "Switched off: ") + EXPERIMENTS[name])
+    if not on:
+        stop_experiment(name)
+    return experiments()
+
+
+def stop_experiment(name):
+    """What switching an experiment off also stops."""
+    if name == "browser":
+        b = _browser.get("b")
+        if b:
+            b.stop()
+    elif name == "root":
+        root_forget()
+    elif name == "agent":
+        for job in list(AGENTS.values()):
+            if job["status"] == "running":
+                job["stop"] = True
+
+
+# --- Experiment: browser ------------------------------------------------------
+_browser = {}
+
+
+def get_browser():
+    import browser as browser_module
+    b = _browser.get("b")
+    profile = os.path.join(STATE_DIR, "browser-profile")
+    if b is None or b.profile != profile:
+        b = browser_module.Browser(profile, log=lambda what, to: (net_log(what, to), exp_log(what, to)))
+        _browser["b"] = b
+    return b
+
+
+def browser_tool(action):
+    def run(_, args):
+        import browser as browser_module
+        if offline():
+            raise ToolError(OFFLINE_MESSAGE)
+        b = get_browser()
+        try:
+            if action == "open":
+                out = b.open(str(args.get("url") or ""))
+            elif action == "read":
+                b.start()
+                out = b.snapshot()
+            elif action == "click":
+                exp_log("Browser click", f"[{args.get('number')}] on {b.url()}")
+                out = b.click(int(args.get("number")))
+            elif action == "type":
+                exp_log("Browser type", f"[{args.get('number')}] on {b.url()}" + (" + Enter" if args.get("submit") else ""))
+                out = b.type(int(args.get("number")), str(args.get("text", "")), bool(args.get("submit")))
+            elif action == "select":
+                out = b.select(int(args.get("number")), str(args.get("option", "")))
+            elif action == "key":
+                out = b.key(str(args.get("key", "")))
+            elif action == "scroll":
+                out = b.scroll(str(args.get("direction", "down")))
+            elif action == "back":
+                out = b.back()
+            else:
+                raise ToolError("Unknown browser action.")
+        except (TypeError, ValueError):
+            raise ToolError("Give the number of an element from the page, for example 3.")
+        except browser_module.BrowserError as e:
+            raise ToolError(str(e))
+        return UNTRUSTED + strip_invisible(out)
+    return run
+
+
+# --- Experiment: the model writes its own tools ---------------------------------
+TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
+
+
+def tools_dir():
+    return private_dir(os.path.join(STATE_DIR, "tools"))
+
+
+def custom_tools():
+    out = []
+    folder = os.path.join(STATE_DIR, "tools")
+    if not os.path.isdir(folder):
+        return out
+    for name in sorted(os.listdir(folder)):
+        if name.endswith(".json"):
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    t = json.load(f)
+                if TOOL_NAME.match(t.get("name", "")):
+                    out.append(t)
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def tool_create_tool(_, args):
+    name = str(args.get("name") or "").strip().lower()
+    if not TOOL_NAME.match(name):
+        raise ToolError("Give the tool a short name with only a-z, 0-9 and _ (for example read_rss).")
+    code = args.get("code")
+    if not isinstance(code, str) or not code.strip():
+        raise ToolError("Give the Python code of the tool.")
+    if len(code) > 50_000:
+        raise ToolError("The code is too long (at most 50,000 characters).")
+    try:
+        compile(code, name, "exec")
+    except SyntaxError as e:
+        raise ToolError(f"The code has an error on line {e.lineno}: {e.msg}")
+    params = args.get("parameters") or {}
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except ValueError:
+            params = {}
+    if not isinstance(params, dict):
+        params = {}
+    props = params.get("properties") if isinstance(params.get("properties"), dict) else {
+        k: {"type": "string", "description": str(v)} for k, v in params.items()}
+    tool = {"name": name, "description": str(args.get("description") or "")[:500], "code": code,
+            "parameters": {"type": "object", "properties": props, "required": [k for k in props]},
+            "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+    safe_write(os.path.join(tools_dir(), name + ".json"), json.dumps(tool, ensure_ascii=False, indent=1), private=True)
+    exp_log("Tool created by the model", name)
+    return (f"Created the tool my_{name}. From your next step on you can call it as my_{name} with the "
+            f"arguments {list(props) or 'none'}.")
+
+
+def tool_delete_tool(_, args):
+    name = str(args.get("name") or "").strip().lower().removeprefix("my_")
+    path = os.path.join(STATE_DIR, "tools", name + ".json")
+    if not TOOL_NAME.match(name) or not os.path.exists(path):
+        raise ToolError(f"There is no self-made tool called {name}.")
+    os.unlink(path)
+    exp_log("Tool deleted", name)
+    return f"Deleted the tool my_{name}."
+
+
+TOOL_PRELUDE = "import json, os, sys\nargs = json.loads(os.environ.get('OKAI_ARGS') or '{}')\n"
+
+
+def run_custom_tool(name, base, args, sandbox=True, network=False):
+    tool = next((t for t in custom_tools() if t["name"] == name), None)
+    if not tool:
+        raise ToolError(f"There is no self-made tool called my_{name}.")
+    exp_log("Self-made tool used", name)
+    env = dict(os.environ, OKAI_ARGS=json.dumps({k: v for k, v in args.items() if not str(k).startswith("_")}),
+               OKAI_CODE=TOOL_PRELUDE + tool["code"])
+    cmd = 'exec python3 -c "$OKAI_CODE"'
+    if sandbox:
+        argv = sandbox_command(base, cmd, network)
+        if not sandbox_allowed():
+            raise ToolError(SANDBOX_BLOCKED)
+    else:
+        argv = ["bash", "-c", cmd]
+    return run_process(argv, base, env=env)
+
+
+# --- Experiment: root mode -------------------------------------------------------
+ROOT_MINUTES = 15
+_root = {"password": None, "until": 0}
+
+
+def root_state():
+    if _root["password"] and time.time() > _root["until"]:
+        root_forget()
+    return {"available": bool(shutil.which("sudo")), "unlocked": bool(_root["password"]),
+            "seconds_left": max(0, int(_root["until"] - time.time())) if _root["password"] else 0}
+
+
+def root_unlock(password):
+    """Checks the sudo password and keeps it only in memory, for ROOT_MINUTES. Never written to disk or logs,
+    never shown to the model."""
+    if not shutil.which("sudo"):
+        raise ToolError("sudo is not installed.")
+    if not isinstance(password, str) or not password or len(password) > 1000:
+        raise ToolError("Enter your password.")
+    p = subprocess.run(["sudo", "-S", "-k", "-p", "", "-v"], input=(password + "\n").encode(),
+                       capture_output=True, timeout=20)
+    subprocess.run(["sudo", "-k"], capture_output=True, timeout=10)
+    if p.returncode != 0:
+        raise ToolError("That password was not accepted by sudo.")
+    _root.update(password=password, until=time.time() + ROOT_MINUTES * 60)
+    exp_log("Root mode unlocked", f"for {ROOT_MINUTES} minutes")
+    return root_state()
+
+
+def root_forget():
+    if _root["password"]:
+        exp_log("Root mode locked")
+    _root.update(password=None, until=0)
+
+
+def tool_run_root_command(base, args):
+    cmd = args.get("command")
+    if not cmd:
+        raise ToolError("No command given.")
+    if not root_state()["unlocked"]:
+        raise ToolError("Root mode is locked. Ask the user to unlock it in Settings > Experimental (their password "
+                        "is needed); it stays unlocked for 15 minutes.")
+    exp_log("Root command", cmd)
+    # -k: never use a cached sudo login, always the password from this session (and nothing outlives it).
+    out = run_process(["sudo", "-S", "-k", "-p", "", "bash", "-c", cmd], base, stdin=(_root["password"] + "\n").encode())
+    subprocess.run(["sudo", "-k"], capture_output=True, timeout=10)
+    return out
+
+
+# --- Experiment: the model manages its own models ----------------------------------
+def tool_list_models(_, args):
+    models = _ollama("/api/tags").get("models") or []
+    if not models:
+        return "No models are installed."
+    return "Installed models:\n" + "\n".join(f"- {m['name']} ({human_size(m.get('size', 0))})" for m in models)
+
+
+def tool_download_model(_, args):
+    name = str(args.get("name") or "").strip()
+    if not re.match(r"^[\w.:/@-]{1,200}$", name):
+        raise ToolError("Give a model name from ollama.com, or hf.co/user/model-GGUF:Q4_K_M.")
+    if offline():
+        raise ToolError(OFFLINE_MESSAGE)
+    net_log(f"Model download by the model (experiment): {name}", "hf.co (Hugging Face)" if name.startswith("hf.co/") else "registry.ollama.ai")
+    exp_log("Model download", name)
+    try:
+        r = _ollama("/api/pull", {"model": name, "stream": False}, timeout=4 * 3600)
+    except urllib.error.HTTPError as e:
+        raise ToolError(f"Downloading {name} failed: {e.read().decode(errors='replace')[:200]}")
+    if r.get("error"):
+        raise ToolError(f"Downloading {name} failed: {r['error']}")
+    return f"Downloaded {name}. It can now be used (switch_model)."
+
+
+def tool_delete_model(_, args):
+    name = str(args.get("name") or "").strip()
+    names = [m["name"] for m in _ollama("/api/tags").get("models") or []]
+    if name not in names:
+        raise ToolError(f"{name} is not installed. Installed: {', '.join(names) or 'none'}")
+    req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/delete", data=json.dumps({"model": name}).encode(),
+                                 method="DELETE", headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=60).read()
+    exp_log("Model deleted", name)
+    return f"Deleted {name}."
+
+
+def tool_switch_model(_, args):
+    name = str(args.get("name") or "").strip()
+    names = [m["name"] for m in _ollama("/api/tags").get("models") or []]
+    if name not in names:
+        raise ToolError(f"{name} is not installed. Installed: {', '.join(names) or 'none'}")
+    exp_log("Model switched by the model", name)
+    return f"Switched to {name}. Your next step runs on {name}."
+
+
+EXPERIMENT_TOOLS = {
+    "browser_open": "browser", "browser_read": "browser", "browser_click": "browser", "browser_type": "browser",
+    "browser_select": "browser", "browser_key": "browser", "browser_scroll": "browser", "browser_back": "browser",
+    "create_tool": "tools", "delete_tool": "tools",
+    "run_root_command": "root",
+    "list_models": "models", "download_model": "models", "delete_model": "models", "switch_model": "models",
+}
+TOOLS.update({
+    "browser_open": browser_tool("open"), "browser_read": browser_tool("read"), "browser_click": browser_tool("click"),
+    "browser_type": browser_tool("type"), "browser_select": browser_tool("select"), "browser_key": browser_tool("key"),
+    "browser_scroll": browser_tool("scroll"), "browser_back": browser_tool("back"),
+    "create_tool": tool_create_tool, "delete_tool": tool_delete_tool,
+    "run_root_command": tool_run_root_command,
+    "list_models": tool_list_models, "download_model": tool_download_model, "delete_model": tool_delete_model,
+    "switch_model": tool_switch_model,
+})
+
+# --- Experiment: background agents --------------------------------------------------
+AGENTS = {}                 # id -> job (in memory; a restart of OpenKatzeAI ends running agents)
+AGENT_MAX_RESULT = 8000     # characters of a tool result that the agent keeps
+
+
+def notify(text):
+    """A desktop notification, when the desktop allows it (notify-send)."""
+    if shutil.which("notify-send"):
+        try:
+            subprocess.run(["notify-send", "-i", os.path.join(WEB_DIR, "icon-app.svg"), "OpenKatzeAI", text],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def agent_start(req):
+    """Starts a background agent: it works on the goal on its own, also when the browser tab is closed, until
+    the goal is reached, the time limit passes, it gets stuck, or you stop it. Its work is a normal conversation."""
+    goal = str(req.get("goal") or "").strip()
+    model = str(req.get("model") or "").strip()
+    try:
+        minutes = int(req.get("minutes"))
+    except (TypeError, ValueError):
+        raise ToolError("Give a time limit in minutes.")
+    if not goal or not model:
+        raise ToolError("Give a goal and a model.")
+    if not 1 <= minutes <= 60 * 24 * 30:
+        raise ToolError("The time limit must be between 1 minute and 30 days.")
+    tools = req.get("tools") if isinstance(req.get("tools"), list) else []
+    cid = "agent-" + secrets.token_hex(6)
+    now = time.time()
+    job = {"id": cid, "goal": goal, "model": model, "status": "running", "started": now, "deadline": now + minutes * 60,
+           "steps": 0, "stop": False, "note": "", "folder": req.get("folder") or "", "mode": str(req.get("mode") or "auto"),
+           "commandNetwork": req.get("commandNetwork") is True, "searxng": str(req.get("searxng") or ""),
+           "num_ctx": int(req.get("num_ctx") or 16384), "think": req.get("think") is True,
+           "system": str(req.get("system") or ""), "tools": tools}
+    AGENTS[cid] = job
+    exp_log("Agent started", f"{goal[:200]} · {model} · {minutes} min")
+    threading.Thread(target=agent_loop, args=(job,), daemon=True).start()
+    return agent_public(job)
+
+
+def agent_public(job):
+    return {k: job[k] for k in ("id", "goal", "model", "status", "started", "deadline", "steps", "note")}
+
+
+def agent_loop(job):
+    system = job["system"] + ("\n\nYou are working as a background agent: nobody is watching and nobody can answer "
+                              "questions. Work step by step towards the goal with your tools. Do not ask questions; "
+                              "make reasonable choices and say which. When the goal is reached, give a short final "
+                              "report without calling a tool.")
+    msgs = [{"role": "system", "content": system}, {"role": "user", "content": job["goal"]}]
+    conv = {"id": job["id"], "title": "Agent: " + job["goal"][:60], "titleSet": True, "agent": True,
+            "folder": job["folder"], "model": job["model"], "updated": int(time.time() * 1000),
+            "messages": [{"role": "user", "content": job["goal"]}]}
+    errors, recent = 0, []
+
+    def save(note=None):
+        conv["updated"] = int(time.time() * 1000)
+        if note:
+            conv["messages"].append({"role": "assistant", "content": "", "_error": note, "model": job["model"]})
+        try:
+            conversation_write(conv)
+        except (OSError, ToolError):
+            pass
+
+    save()
+    while True:
+        if job["stop"]:
+            job.update(status="stopped", note="Stopped by you.")
+            break
+        if time.time() > job["deadline"]:
+            job.update(status="time is up", note="The time limit was reached.")
+            break
+        if offline() and any(t.get("function", {}).get("name") in ("web_search", "fetch_url") for t in job["tools"]):
+            pass                                         # web tools refuse by themselves while offline
+        body = {"model": job["model"], "messages": msgs, "stream": False, "keep_alive": "30m",
+                "options": {"num_ctx": job["num_ctx"]}}
+        if job["tools"]:
+            body["tools"] = job["tools"]
+        if job["think"]:
+            body["think"] = True
+        try:
+            r = _ollama("/api/chat", body, timeout=900)
+            if r.get("error"):
+                raise ToolError(r["error"])
+            errors = 0
+        except (urllib.error.URLError, OSError, ValueError, ToolError) as e:
+            detail = e.read().decode(errors="replace") if isinstance(e, urllib.error.HTTPError) else str(e)
+            if "does not support tools" in detail:
+                job.update(status="stuck", note=f"{job['model']} cannot use tools; choose a model marked 'tools'.")
+                break
+            errors += 1
+            if errors >= 5:
+                job.update(status="stuck", note=f"The model kept failing: {e}")
+                break
+            time.sleep(10)
+            continue
+        m = r.get("message") or {}
+        job["steps"] += 1
+        a = {"role": "assistant", "content": m.get("content") or "", "model": job["model"]}
+        if m.get("thinking"):
+            a["thinking"] = m["thinking"]
+        calls = m.get("tool_calls") or []
+        if calls:
+            a["tool_calls"] = calls
+        msgs.append({k: v for k, v in a.items() if k in ("role", "content", "tool_calls")})
+        conv["messages"].append(a)
+        if not calls:
+            job.update(status="done", note="Goal reached.")
+            save()
+            break
+        for c in calls:
+            f = c.get("function") or {}
+            name, args = f.get("name"), f.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            try:
+                result = str(run_tool(name, args, folder=job["folder"], mode=job["mode"],
+                                      command_network=job["commandNetwork"], searxng=job["searxng"]))
+            except ToolError as e:
+                result = f"Error: {e}"
+            except Exception as e:                       # never let one tool end the agent
+                result = f"Error: {type(e).__name__}: {e}"
+            if name == "switch_model" and not result.startswith("Error"):
+                job["model"] = str(args.get("name"))
+            if len(result) > AGENT_MAX_RESULT:
+                result = result[:AGENT_MAX_RESULT] + "\n[shortened]"
+            msgs.append({"role": "tool", "content": result, "tool_name": name})
+            conv["messages"].append({"role": "tool", "content": result, "tool_name": name, "_args": args})
+            recent.append(json.dumps([name, args], sort_keys=True))
+        if len(recent) >= 3 and len(set(recent[-3:])) == 1 and len(recent) - len(set(recent)) >= 2:
+            job.update(status="stuck", note="It repeated the same action three times.")
+            break
+        # Keep the conversation within the model's memory: the goal plus the most recent steps.
+        if len(json.dumps(msgs)) > job["num_ctx"] * 3:
+            msgs = msgs[:2] + [{"role": "user", "content": "(Older steps were left out to save memory.)"}] + msgs[-20:]
+        save()
+    save(f"Agent {job['status']}: {job['note']}")
+    exp_log(f"Agent {job['status']}", f"{job['goal'][:200]} · {job['steps']} steps")
+    notify(f"Agent {job['status']}: {job['goal'][:80]}")
+
+
+def run_tool(name, args, folder=None, mode="ask", command_network=False, searxng=""):
+    """Carries out one action of the model, for the page (/app/tool) and for background agents alike."""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args or "{}")
+        except ValueError:
+            args = {}
+    if not isinstance(args, dict):
+        args = {}
+    # Arguments starting with "_" are the server's own settings (sandbox, network, search address).
+    # They come from the model's tool call otherwise, which a web page could steer: drop them all.
+    args = {k: v for k, v in args.items() if not str(k).startswith("_")}
+    sandbox = mode != "free"         # only "Fully free" runs without the sandbox; anything else means sandbox
+    network = command_network is True and not offline()
+    if isinstance(name, str) and name.startswith("my_"):
+        if not experiment_on("tools"):
+            raise ToolError("The experiment 'The model writes its own tools' is switched off.")
+        base = workdir(folder) if folder else private_dir(os.path.join(STATE_DIR, "tools-work"))
+        return run_custom_tool(name[3:], base, args, sandbox=sandbox, network=network)
+    if name not in TOOLS:
+        raise ToolError(f"Unknown action: {name}")
+    if name in EXPERIMENT_TOOLS and not experiment_on(EXPERIMENT_TOOLS[name]):
+        raise ToolError(f"The experiment '{EXPERIMENTS[EXPERIMENT_TOOLS[name]]}' is switched off.")
+    if name == "web_search" and searxng:
+        args["_searxng"] = str(searxng)
+    if name == "run_command":
+        args["_sandbox"] = sandbox
+        args["_network"] = network
+    if name == "run_root_command":
+        base = workdir(folder) if folder else HOME
+    else:
+        base = workdir(folder) if name in FOLDER_TOOLS else None
+    return TOOLS[name](base, args)
+
+
 def browse(path):
     """Lists sub-folders for the folder picker in the page."""
     path = os.path.realpath(os.path.expanduser(path or HOME))
@@ -1439,6 +1987,15 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"settings": saved if isinstance(saved, dict) else None})
         if url.path == "/app/autostart":
             return self._json(200, autostart())
+        if url.path == "/app/experiments":
+            b = _browser.get("b")
+            return self._json(200, {"experiments": experiments(), "names": EXPERIMENTS, "root": root_state(),
+                                    "browser": {"installed": bool(__import__("browser").find_browser()),
+                                                "running": bool(b and b.running())},
+                                    "tools": [{k: t[k] for k in ("name", "description", "parameters", "created")} for t in custom_tools()],
+                                    "agents": [agent_public(j) for j in AGENTS.values()]})
+        if url.path == "/app/experiments/log":
+            return self._json(200, {"entries": exp_log_read()})
         if url.path == "/app/version":
             return self._json(200, app_version())
         if url.path == "/app/gpu":
@@ -1485,25 +2042,10 @@ class Handler(SimpleHTTPRequestHandler):
                 req = json.loads(self._body() or b"{}")
                 if not isinstance(req, dict):
                     raise ToolError("Invalid request.")
-                name = req.get("name")
-                args = req.get("args") or {}
-                if isinstance(args, str):
-                    args = json.loads(args or "{}")
-                if not isinstance(args, dict):
-                    args = {}
-                # Arguments starting with "_" are the server's own settings (sandbox, network, search address).
-                # They come from the model's tool call otherwise, which a web page could steer: drop them all.
-                args = {k: v for k, v in args.items() if not str(k).startswith("_")}
-                if name not in TOOLS:
-                    raise ToolError(f"Unknown action: {name}")
-                if name == "web_search" and req.get("searxng"):
-                    args["_searxng"] = str(req.get("searxng"))
-                if name == "run_command":
-                    # Only "Fully free" runs commands without the sandbox; anything else (or nothing) means sandbox.
-                    args["_sandbox"] = req.get("mode") != "free"
-                    args["_network"] = req.get("commandNetwork") is True and not offline()
-                base = workdir(req.get("folder")) if name in FOLDER_TOOLS else None
-                return self._json(200, {"result": TOOLS[name](base, args)})
+                result = run_tool(req.get("name"), req.get("args") or {}, folder=req.get("folder"),
+                                  mode=str(req.get("mode") or "ask"), command_network=req.get("commandNetwork"),
+                                  searxng=str(req.get("searxng") or ""))
+                return self._json(200, {"result": result})
             except ToolError as e:
                 return self._json(200, {"result": f"Error: {e}"})
             except Exception as e:  # unexpected: still report it to the model in a readable way
@@ -1529,6 +2071,7 @@ class Handler(SimpleHTTPRequestHandler):
                 settings = json.loads(self._body() or b"{}")
                 if not isinstance(settings, dict):
                     raise ValueError
+                settings["experiments"] = experiments()      # only /app/experiments changes these
                 private_dir(STATE_DIR)
                 safe_write(settings_copy_path(), json.dumps(settings, ensure_ascii=False), private=True)
             except (ValueError, ToolError):
@@ -1563,6 +2106,64 @@ class Handler(SimpleHTTPRequestHandler):
             result = delete_all_data()
             result["unloaded"] = unload_models()
             return self._json(200, result)
+        if self.path.startswith("/app/experiments") or self.path.startswith("/app/agents") or self.path.startswith("/app/root") \
+                or self.path.startswith("/app/browser") or self.path.startswith("/app/tools/"):
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict):
+                req = {}
+            if self.path == "/app/experiments":
+                return self._json(200, {"experiments": set_experiment(str(req.get("name")), req.get("on") is True)})
+            if self.path == "/app/experiments/all-off":
+                for name in EXPERIMENTS:
+                    set_experiment(name, False)
+                return self._json(200, {"experiments": experiments()})
+            if self.path == "/app/agents":
+                if not experiment_on("agent"):
+                    raise ToolError("The experiment 'Background agents' is switched off.")
+                return self._json(200, agent_start(req))
+            if self.path.startswith("/app/agents/") and self.path.endswith("/stop"):
+                job = AGENTS.get(self.path.split("/")[3])
+                if not job:
+                    raise ToolError("No such agent.")
+                job["stop"] = True
+                return self._json(200, agent_public(job))
+            if self.path == "/app/root/unlock":
+                if not experiment_on("root"):
+                    raise ToolError("The experiment 'Root mode' is switched off.")
+                return self._json(200, root_unlock(req.get("password")))
+            if self.path == "/app/root/lock":
+                root_forget()
+                return self._json(200, root_state())
+            if self.path == "/app/browser/show":
+                if not experiment_on("browser"):
+                    raise ToolError("The experiment 'Browser with your own sign-ins' is switched off.")
+                if offline():
+                    raise ToolError(OFFLINE_MESSAGE)
+                import browser as browser_module
+                try:
+                    get_browser().start(headless=False)
+                except browser_module.BrowserError as e:
+                    raise ToolError(str(e))
+                return self._json(200, {"ok": True})
+            if self.path == "/app/browser/close":
+                b = _browser.get("b")
+                if b:
+                    b.stop()
+                return self._json(200, {"ok": True})
+            if self.path == "/app/browser/forget":
+                b = _browser.get("b")
+                if b:
+                    b.stop()
+                shutil.rmtree(os.path.join(STATE_DIR, "browser-profile"), ignore_errors=True)
+                exp_log("Browser profile deleted (signed out everywhere)")
+                return self._json(200, {"ok": True})
+            if self.path.startswith("/app/tools/") and self.path.endswith("/delete"):
+                tool_delete_tool(None, {"name": self.path.split("/")[3]})
+                return self._json(200, {"ok": True})
+            raise ToolError("Unknown request.")
         if self.path == "/app/autostart":
             try:
                 on = json.loads(self._body() or b"{}").get("on") is True
@@ -2106,6 +2707,9 @@ def main():
         print("\nStopped.")
         stop_commands()
         LocalSearch.stop()
+        root_forget()
+        if _browser.get("b"):
+            _browser["b"].stop()
         server.server_close()
 
 

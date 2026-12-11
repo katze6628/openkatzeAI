@@ -72,7 +72,7 @@ class FileTools(unittest.TestCase):
 
     def test_stop_ends_a_running_command(self):
         result = {}
-        t = threading.Thread(target=lambda: result.update(out=s.tool_run_command(self.dir, {"command": "sleep 30; echo late"})))
+        t = threading.Thread(target=lambda: result.update(out=s.tool_run_command(self.dir, {"command": "sleep 30; echo late", "_sandbox": False})))
         t.start()
         time.sleep(0.5)
         start = time.time()
@@ -135,7 +135,7 @@ class BigOutput(unittest.TestCase):
     def test_huge_command_output_keeps_start_and_end_only(self):
         d = tempfile.mkdtemp()
         try:
-            out = s.tool_run_command(d, {"command": "echo FIRST; head -c 50000000 /dev/zero | tr '\\0' x; echo; echo LAST"})
+            out = s.tool_run_command(d, {"command": "echo FIRST; head -c 50000000 /dev/zero | tr '\\0' x; echo; echo LAST", "_sandbox": False})
             self.assertIn("FIRST", out)
             self.assertIn("LAST", out)
             self.assertIn("of output left out", out)
@@ -692,3 +692,17 @@ class HiddenWebText(unittest.TestCase):
     def test_hidden_element_closes_properly(self):
         _, text = self.extract('<div style="display: none"><div>a</div><div>b</div></div><p>visible again</p>')
         self.assertEqual(text, "visible again")
+
+
+class SandboxNotAllowed(unittest.TestCase):
+    def test_clear_message_when_the_computer_blocks_sandboxes(self):
+        old_which, old_ok = s.shutil.which, dict(s._sandbox_ok)
+        s.shutil.which = lambda name: "/usr/bin/bwrap" if name == "bwrap" else old_which(name)
+        s._sandbox_ok.update(when=time.time(), ok=False)           # as if the test sandbox failed
+        try:
+            with self.assertRaises(s.ToolError) as e:
+                s.tool_run_command(tempfile.gettempdir(), {"command": "true"})
+        finally:
+            s.shutil.which = old_which
+            s._sandbox_ok.update(old_ok)
+        self.assertIn("does not allow bubblewrap", str(e.exception))

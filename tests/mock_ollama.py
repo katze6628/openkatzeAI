@@ -108,6 +108,8 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/pull":
             if "fail" in name: return self._send(500, {"error": "pull model manifest: file does not exist"})
             MODELS[name] = {"size": 5_000_000_000, "caps": ["completion", "tools"], "ctx": 32768, "params": "7B", "quant": "Q4_K_M"}
+            if b.get("stream") is False:
+                return self._send(200, {"status": "success"})
             return self._stream([{"status": "pulling manifest"}] + [{"status": "pulling abc", "total": 100, "completed": c} for c in (10, 50, 100)] + [{"status": "success"}], 0.05)
         if self.path == "/api/chat":
             if name not in MODELS: return self._send(404, {"error": f"model '{name}' not found"})
@@ -127,6 +129,16 @@ class H(BaseHTTPRequestHandler):
                 if "Use web_search" in first_user:
                     return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
                         "name": "web_search", "arguments": {"query": "newest Debian release"}}}]}, "done": True})
+                if "agent test" in first_user:          # a background agent: write a file, then report
+                    tools_done = [m for m in msgs if m["role"] == "tool"]
+                    if not tools_done:
+                        return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                            "name": "write_file", "arguments": {"path": "agent.txt", "content": "made by the agent\n"}}}]}, "done": True})
+                    return self._send(200, {"message": {"role": "assistant", "content": "Done: agent.txt is written."}, "done": True})
+                if "agent loop" in first_user:          # never finishes: keeps listing files
+                    time.sleep(0.2)
+                    return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                        "name": "list_files", "arguments": {"path": "."}}}]}, "done": True})
                 if "17*3" in first_user:
                     return self._send(200, {"message": {"role": "assistant", "content": "51",
                                                         "thinking": "17 times 3 is 51." if b.get("think") else ""}, "done": True})
