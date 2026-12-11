@@ -10,6 +10,9 @@ Set CHROME=/path/to/chrome to use an installed Chrome/Chromium instead.
 import json, os, re, shutil, subprocess, sys, time, urllib.request
 from playwright.sync_api import sync_playwright
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_server import DOCX, make_pdf  # noqa: E402  (test documents built in code)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 APP = "/tmp/okai_test/app"
@@ -240,6 +243,21 @@ try:
         page.keyboard.press("Enter")
         page.wait_for_selector(".turnbar", timeout=10000)
         check("model without tools still answers", "[tiny:1b]" in page.locator(".msg.ai .content").last.inner_text())
+
+        # Documents as attachments: Word and PDF are converted to text on this computer
+        page.set_input_files("#fileInput", files=[
+            {"name": "report.docx", "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "buffer": DOCX},
+            {"name": "paper.pdf", "mimeType": "application/pdf", "buffer": make_pdf(["Results on page one", "Conclusion on page two"])},
+        ])
+        page.wait_for_function("() => document.querySelectorAll('#pending .attachment').length === 2", timeout=10000)
+        check("Word and PDF files can be attached", True)
+        page.fill("#input", "summarise these documents")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".turnbar", timeout=10000)
+        sent = [e for e in log_entries() if e.get("path") == "/api/chat" and e["body"].get("stream", True)][-1]["body"]["messages"]
+        user = [m for m in sent if m["role"] == "user"][-1]["content"]
+        check("the document text reaches the model", "| Qwen | 27B |" in user and "--- Page 2 ---" in user and "Conclusion on page two" in user,
+              user[-300:])
 
         # Persistence after reload + search
         cid = page.evaluate("() => current.id")
