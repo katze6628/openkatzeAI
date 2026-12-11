@@ -7,7 +7,7 @@ Run from the project folder:   python3 tests/e2e_test.py
 It prints PASS/FAIL per check and leaves screenshots in /tmp/okai_test/shots.
 Set CHROME=/path/to/chrome to use an installed Chrome/Chromium instead.
 """
-import json, os, shutil, subprocess, sys, time, urllib.request
+import json, os, re, shutil, subprocess, sys, time, urllib.request
 from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +63,8 @@ try:
         browser = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"]) if chrome else p.chromium.launch()
         ctx = browser.new_context(viewport={"width": 1280, "height": 860}, accept_downloads=True)
         page = ctx.new_page()
+        if os.environ.get("THROTTLE"):     # simulate a slower computer, e.g. THROTTLE=6
+            ctx.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": float(os.environ["THROTTLE"])})
         errors = []
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -82,6 +84,14 @@ try:
         check("old conversation migrated to disk", os.path.exists(os.path.join(APP, "conversations", "oldchat1.json")))
         check("old settings migrated (model + Dutch)", page.evaluate("() => { const s = JSON.parse(localStorage.getItem('okai.settings')); return s.model === 'gemma4:12b' && s.lang === 'Dutch'; }"))
         check("model button shows short name", page.inner_text("#modelBtn .name") == "gemma4:12b", page.inner_text("#modelBtn .name"))
+        for _ in range(50):
+            if any(e.get("path") == "/api/generate" and e["body"].get("model") == "gemma4:12b" for e in log_entries()):
+                break
+            time.sleep(0.1)
+        check("model is loaded as soon as the app opens (warm-up)",
+              any(e.get("path") == "/api/generate" and e["body"].get("model") == "gemma4:12b" for e in log_entries()))
+        page.wait_for_function("() => document.querySelector('#toast').textContent.includes('does not fit completely')", timeout=5000)
+        check("warning when a model does not fit on the graphics card", "70%" in page.inner_text("#toast"))
         page.screenshot(path=f"{SHOTS}/01_start.png")
 
         # Model picker
@@ -107,6 +117,8 @@ try:
         check("thinking shown", page.locator("details.think").count() == 1)
         meta = page.inner_text(".msg.ai .meta")
         check("message shows model and speed", "Huihui-Qwen3.8" in meta and "tokens/s" in meta, meta)
+        check("message shows time to the first word", "first word after" in meta, meta)
+        check("memory is fixed per conversation (cache-friendly)", page.evaluate("() => typeof current.memory === 'string'"))
         chats = [e for e in log_entries() if e.get("path") == "/api/chat" and e["body"].get("stream", True)]
         last = chats[-1]["body"]
         check("chat uses same num_ctx as preload", last["options"]["num_ctx"] == 16384)
@@ -133,8 +145,6 @@ try:
         unloads = [e for e in log_entries() if e.get("path") == "/api/generate" and e["body"].get("keep_alive") == 0]
         check("previous model unloaded on switch", any(e["body"]["model"] == QWEN for e in unloads))
         check("think toggle hidden for non-thinking model", not page.is_visible("#thinkBtn"))
-        page.wait_for_function("() => document.querySelector('#toast').textContent.includes('does not fit completely')", timeout=5000)
-        check("warning when a model does not fit on the graphics card", "70%" in page.inner_text("#toast"))
         page.wait_for_function("() => !document.querySelector('#modelBtn .dot').classList.contains('loading')", timeout=5000)
         check("half-filled dot for a model partly on the processor", "partial" in page.get_attribute("#modelBtn .dot", "class"),
               page.get_attribute("#modelBtn .dot", "class") + " | " + page.evaluate("() => JSON.stringify(loaded) + ' model=' + settings.model"))
@@ -150,12 +160,25 @@ try:
         users = page.locator(".msg.user .bubble").all_inner_texts()
         check("edit replaces the conversation from there", users == ["Hello edited"], str(users))
 
-        # Folder + tools
+        # Folder + tools. The first folder list is answered slowly on purpose: typing while it loads
+        # must not be overwritten by it (this happened on GitHub's slower test computers).
+        page.evaluate("""() => {
+          const real = window.fetch; let first = true;
+          window.fetch = (url, opts) => {
+            if(first && String(url).includes("/app/browse")){
+              first = false; window.__slowBrowse = true;
+              return new Promise(r => setTimeout(r, 1000)).then(() => real(url, opts));
+            }
+            return real(url, opts);
+          };
+        }""")
         page.click("#folderBtn")
         page.fill("#folderPath", "/does/not/exist")
+        page.wait_for_timeout(1500)          # the slow first list arrives while the typed path is in the field
         page.click("#folderPick")
         page.wait_for_function("() => document.querySelector('#toast').textContent.includes('does not exist')", timeout=5000)
         check("a folder that does not exist is not chosen", page.is_visible("#folderDialog") and page.inner_text("#folderBtn") == "Folder")
+        check("the slow folder list really was slow (test works)", page.evaluate("() => window.__slowBrowse === true"))
         page.fill("#folderPath", WORK)
         page.click("#folderPick")          # immediately, without pressing Go and without waiting
         page.wait_for_selector("#folderDialog", state="hidden", timeout=5000)
@@ -264,6 +287,27 @@ try:
         page.wait_for_function("() => document.querySelector('#pullText').textContent.startsWith('Done!')", timeout=10000)
         ml = page.inner_text("#modelList")
         check("download via Hugging Face link", "Small" in ml, ml.replace("\n", " | ")[:400] + " || " + page.inner_text("#pullText"))
+        # Backup and restore
+        with page.expect_download() as dl:
+            page.click("#backupBtn")
+        backup_path = dl.value.path()
+        backup = json.load(open(backup_path))
+        check("backup contains conversations, memory and settings",
+              backup.get("app") == "OpenKatzeAI" and len(backup["conversations"]) >= 2 and "settings" in backup and "memory" in backup)
+        page.keyboard.press("Escape")
+        page.once("dialog", lambda d: d.accept())
+        row = page.locator("#chatList .chat:has-text('Renamed chat')")
+        row.hover(); row.locator("button").click()
+        page.click("#popup .item:has-text('Delete')")
+        page.wait_for_function("() => ![...document.querySelectorAll('#chatList .chat')].some(c => c.textContent.includes('Renamed chat'))")
+        page.click("#settingsBtn")
+        page.once("dialog", lambda d: d.dismiss())          # do not restore settings
+        page.set_input_files("#restoreFile", backup_path)
+        page.wait_for_function("() => document.querySelector('#backupStatus').textContent.startsWith('Restored')", timeout=10000)
+        check("restore brings a deleted conversation back", "1 added" in page.inner_text("#backupStatus"), page.inner_text("#backupStatus"))
+        page.keyboard.press("Escape")
+        page.wait_for_selector("#chatList .chat:has-text('Renamed chat')", timeout=5000)
+        page.click("#settingsBtn")
         page.fill("#optInstructions", "Always call me Katze.")
         page.wait_for_timeout(600)
         page.screenshot(path=f"{SHOTS}/08_settings.png", full_page=True)

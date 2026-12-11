@@ -25,10 +25,13 @@ limit what you yourself can do):
 Linux only. Uses only the Python standard library.
 """
 import html
+import grp
 import http.client
 import ipaddress
 import json
 import os
+import platform
+import pwd
 import re
 import secrets
 import shutil
@@ -62,6 +65,10 @@ COMMAND_TIMEOUT = 300      # seconds
 MAX_PAGE = 15_000          # characters per fetched web page
 MAX_MEMORY = 12_000        # characters in memory.md
 MAX_HITS = 150             # lines returned by search_files
+MAX_BODY = 512 * 1024 * 1024   # largest request accepted (a backup with many images can be big)
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "openkatzeai")
+DATA_DIR = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), "openkatzeai")
+MIN_OLLAMA = (0, 9, 0)         # first version with the "think" switch
 
 
 # ---------------------------------------------------------------------------
@@ -300,19 +307,40 @@ def tool_run_command(base, args):
         raise ToolError(f"Could not start the command: {e}")
     with _running_lock:
         _running.add(p)
+    # Read the output while it comes, but only keep the beginning and the end, so a command that prints
+    # gigabytes cannot fill the computer's memory.
+    head, tail, skipped = bytearray(), bytearray(), [0]
+    half = MAX_OUTPUT // 2
+
+    def collect():
+        for chunk in iter(lambda: p.stdout.read(65536), b""):
+            if len(head) < half:
+                take = half - len(head)
+                head.extend(chunk[:take])
+                chunk = chunk[take:]
+            if chunk:
+                tail.extend(chunk)
+                if len(tail) > half:
+                    skipped[0] += len(tail) - half
+                    del tail[:len(tail) - half]
+
+    reader = threading.Thread(target=collect, daemon=True)
+    reader.start()
     try:
-        out, _ = p.communicate(timeout=COMMAND_TIMEOUT)
+        p.wait(timeout=COMMAND_TIMEOUT)
         code = "stopped by the user" if getattr(p, "stopped_by_user", False) else p.returncode
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
-        out, _ = p.communicate()
+        p.wait()
         code = f"stopped after {COMMAND_TIMEOUT} seconds"
     finally:
         with _running_lock:
             _running.discard(p)
-    text = out.decode("utf-8", errors="replace")
-    if len(text) > MAX_OUTPUT:
-        text = text[:MAX_OUTPUT // 2] + "\n\n[... output shortened ...]\n\n" + text[-MAX_OUTPUT // 2:]
+    reader.join(5)
+    text = head.decode("utf-8", errors="replace")
+    if skipped[0]:
+        text += f"\n\n[... {human_size(skipped[0])} of output left out ...]\n\n"
+    text += tail.decode("utf-8", errors="replace")
     return f"Exit code: {code}\n{text if text.strip() else '(no output)'}"
 
 
@@ -430,7 +458,7 @@ def _clean(s):
 # Safe search is switched off everywhere: results are not filtered on content.
 def search_ddg(query):
     data = urllib.parse.urlencode({"q": query, "kp": "-2"}).encode()
-    page, _ = fetch("https://html.duckduckgo.com/html/", data=data,
+    page, _ = fetch("https://html.duckduckgo.com/html/", data=data, timeout=10,
                     extra={"Referer": "https://html.duckduckgo.com/",
                            "Content-Type": "application/x-www-form-urlencoded"})
     if "anomaly" in page or "challenge-form" in page:
@@ -449,7 +477,7 @@ def search_ddg(query):
 
 
 def search_mojeek(query):
-    page, _ = fetch("https://www.mojeek.com/search?" + urllib.parse.urlencode({"q": query, "safe": "0"}))
+    page, _ = fetch("https://www.mojeek.com/search?" + urllib.parse.urlencode({"q": query, "safe": "0"}), timeout=10)
     if "/captcha" in page or "automated queries" in page.lower():
         raise Blocked("Mojeek asks for a robot check")
     results = []
@@ -465,7 +493,7 @@ def search_mojeek(query):
 
 def search_ddg_lite(query):
     data = urllib.parse.urlencode({"q": query, "kp": "-2"}).encode()
-    page, _ = fetch("https://lite.duckduckgo.com/lite/", data=data,
+    page, _ = fetch("https://lite.duckduckgo.com/lite/", data=data, timeout=10,
                     extra={"Referer": "https://lite.duckduckgo.com/",
                            "Content-Type": "application/x-www-form-urlencoded"})
     if "anomaly" in page or "challenge-form" in page:
@@ -476,14 +504,72 @@ def search_ddg_lite(query):
             for i, (h, t) in enumerate(links)]
 
 
+class LocalSearch:
+    """The SearXNG that install-search.sh (or install.sh) put in ~/.local/share/openkatzeai/searxng.
+    It is started together with OpenKatzeAI and stopped when OpenKatzeAI stops."""
+    DIR = os.path.join(DATA_DIR, "searxng")
+    PORT = int(os.environ.get("OPENKATZEAI_SEARXNG_PORT", "8888"))
+    URL = f"http://127.0.0.1:{PORT}"
+    proc = None
+
+    @classmethod
+    def python(cls):
+        return os.path.join(cls.DIR, "venv", "bin", "python")
+
+    @classmethod
+    def installed(cls):
+        return all(os.path.exists(os.path.join(cls.DIR, *p)) for p in
+                   (("venv", "bin", "python"), ("src", "searx", "webapp.py"), ("settings.yml",)))
+
+    @classmethod
+    def reachable(cls, timeout=1.5):
+        try:
+            with urllib.request.urlopen(cls.URL + "/healthz", timeout=timeout) as r:
+                return r.status == 200
+        except (urllib.error.URLError, OSError, ValueError):
+            return False
+
+    @classmethod
+    def start(cls):
+        if not cls.installed() or cls.reachable():
+            return
+        os.makedirs(STATE_DIR, exist_ok=True)
+        env = dict(os.environ, SEARXNG_SETTINGS_PATH=os.path.join(cls.DIR, "settings.yml"))
+        log = open(os.path.join(STATE_DIR, "searxng.log"), "ab")
+        try:
+            cls.proc = subprocess.Popen([cls.python(), "-m", "searx.webapp"], cwd=os.path.join(cls.DIR, "src"),
+                                        env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+        except OSError as e:
+            print(f"Could not start the local search engine: {e}")
+
+    @classmethod
+    def stop(cls):
+        p, cls.proc = cls.proc, None
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    @classmethod
+    def url(cls):
+        return cls.URL if cls.installed() else ""
+
+
 def search_searxng(query, address):
     """Your own SearXNG (a free, self-hostable meta search engine).
     'json' must be enabled under search.formats in its settings.yml."""
     url = address.rstrip("/") + "/search?" + urllib.parse.urlencode(
         {"q": query, "format": "json", "safesearch": "0"})
-    req = urllib.request.Request(url, headers={"User-Agent": "OpenKatzeAI", "Accept": "application/json"})
+    req = urllib.request.Request(url, headers={"User-Agent": "OpenKatzeAI", "Accept": "application/json",
+                                               "X-Real-IP": "127.0.0.1", "X-Forwarded-For": "127.0.0.1"})
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=15) as r:
             data = json.loads(r.read(3_000_000).decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         hint = " (enable 'json' under search.formats)" if e.code == 403 else ""
@@ -545,7 +631,7 @@ def tool_web_search(_, args):
     query = (args.get("query") or "").strip()
     if not query:
         raise ToolError("No search query given.")
-    name, results, problems = search(query, (args.get("_searxng") or "").strip())
+    name, results, problems = search(query, (args.get("_searxng") or "").strip() or LocalSearch.url())
     if not results:
         if problems and all("No internet connection" in p for p in problems):
             raise ToolError(NO_INTERNET)
@@ -699,6 +785,49 @@ def conversation_delete(cid):
         pass
 
 
+def backup_create():
+    """Everything in one object: all conversations and the memory. The page adds its settings."""
+    return {"app": "OpenKatzeAI", "backup_version": 1, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "memory": memory_read(), "conversations": sorted(_all_conversations(), key=lambda c: c.get("updated") or 0)}
+
+
+def backup_restore(data):
+    """Adds what is missing and updates what is newer in the backup. Never deletes anything."""
+    if not isinstance(data, dict) or data.get("app") != "OpenKatzeAI" or not isinstance(data.get("conversations"), list):
+        raise ToolError("This is not an OpenKatzeAI backup file.")
+    added = updated = skipped = 0
+    for c in data["conversations"]:
+        if not isinstance(c, dict) or not VALID_ID.match(str(c.get("id", ""))) or not isinstance(c.get("messages"), list):
+            skipped += 1
+            continue
+        try:
+            old = conversation_read(c["id"])
+        except ToolError:
+            old = None
+        if old is None:
+            conversation_write(c)
+            added += 1
+        elif (c.get("updated") or 0) > (old.get("updated") or 0):
+            conversation_write(c)
+            updated += 1
+        else:
+            skipped += 1
+    new_facts = 0
+    memory = data.get("memory")
+    if isinstance(memory, str) and memory.strip():
+        current = memory_read()
+        lines = [l for l in memory.splitlines() if l.strip() and l.strip() not in current]
+        merged = current.rstrip() + "\n" if current.strip() else ""
+        for line in lines:                       # add whole lines only, as long as they fit
+            if len(merged) + len(line) + 1 > MAX_MEMORY:
+                break
+            merged += line + "\n"
+            new_facts += 1
+        if new_facts:
+            memory_write(merged)
+    return {"added": added, "updated": updated, "skipped": skipped, "memory_lines": new_facts}
+
+
 # ---------------------------------------------------------------------------
 # Tools the model can call
 # ---------------------------------------------------------------------------
@@ -768,12 +897,26 @@ class Handler(SimpleHTTPRequestHandler):
         return True
 
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        return self.rfile.read(n) if n else b""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n < 0 or n > MAX_BODY:
+            raise ToolError(f"The request is too large (more than {human_size(MAX_BODY)}).")
+        data = b""
+        while len(data) < n:                     # a slow client may send the body in parts
+            chunk = self.rfile.read(n - len(data))
+            if not chunk:
+                break
+            data += chunk
+        return data
 
     # ---- forward to Ollama ------------------------------------------------
     def _proxy(self):
-        body = self._body() or None
+        try:
+            body = self._body() or None
+        except ToolError as e:
+            return self._json(413, {"error": str(e)})
         try:
             conn = http.client.HTTPConnection(OLLAMA_HOST, OLLAMA_PORT, timeout=1800)
             conn.request(self.command, self.path, body=body, headers={"Content-Type": "application/json"})
@@ -828,6 +971,11 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, browse(q.get("path", [""])[0]))
         if url.path == "/app/memory":
             return self._json(200, {"memory": memory_read()})
+        if url.path == "/app/backup":
+            return self._json(200, backup_create())
+        if url.path == "/app/status":
+            return self._json(200, {"search": "local" if LocalSearch.reachable(0.5) else
+                                    "starting" if LocalSearch.installed() else "none"})
         if url.path == "/app/conversations":
             query = q.get("search", [""])[0]
             return self._json(200, {"conversations": conversation_search(query) if query else conversation_list()})
@@ -846,6 +994,8 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == "/app/tool":
             try:
                 req = json.loads(self._body() or b"{}")
+                if not isinstance(req, dict):
+                    raise ToolError("Invalid request.")
                 name = req.get("name")
                 args = req.get("args") or {}
                 if isinstance(args, str):
@@ -862,6 +1012,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, {"result": f"Error: {e}"})
             except Exception as e:  # unexpected: still report it to the model in a readable way
                 return self._json(200, {"result": f"Error: {type(e).__name__}: {e}"})
+        if self.path == "/app/restore":
+            try:
+                return self._json(200, backup_restore(json.loads(self._body() or b"{}")))
+            except (ToolError, ValueError, OSError) as e:
+                return self._json(400, {"error": str(e)})
         if self.path == "/app/stop":
             return self._json(200, {"stopped": stop_commands()})
         if self.path == "/app/memory":
@@ -896,6 +1051,186 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_error(404)
 
 
+def _ollama(path, body=None, timeout=10):
+    req = urllib.request.Request(f"http://{OLLAMA_HOST}:{OLLAMA_PORT}{path}",
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def self_check(quick=False):
+    """./start.sh --check: checks everything OpenKatzeAI needs and explains problems in plain words.
+    Returns 1 when something is broken, otherwise 0."""
+    count = {"fail": 0, "warn": 0}
+
+    def report(kind, text, fix=""):
+        if kind in count:
+            count[kind] += 1
+        print({"ok": "[ OK ]", "warn": "[WARN]", "fail": "[FAIL]", "info": "[INFO]"}[kind], text, flush=True)
+        if fix:
+            print("       ->", fix, flush=True)
+
+    print("OpenKatzeAI self-check\n")
+
+    # --- the computer
+    linux = sys.platform.startswith("linux")
+    report("ok" if linux else "fail", f"Operating system: {platform.system()} {platform.release()}",
+           "" if linux else "OpenKatzeAI only supports Linux.")
+    py = sys.version_info
+    report("ok" if py >= (3, 9) else "fail", f"Python {py.major}.{py.minor}.{py.micro}",
+           "" if py >= (3, 9) else "Python 3.9 or newer is needed.")
+
+    # --- Ollama
+    up = False
+    if not shutil.which("ollama"):
+        report("fail", "Ollama is not installed.", "Run: bash install.sh")
+    try:
+        version = _ollama("/api/version").get("version", "?")
+        numbers = tuple(int(x) for x in re.findall(r"\d+", version)[:3])
+        up = True
+        if numbers and numbers < MIN_OLLAMA:
+            report("fail", f"Ollama {version} is running, but it is too old.", "Update it with: bash install.sh")
+        else:
+            report("ok", f"Ollama {version} is running")
+    except (urllib.error.URLError, OSError, ValueError):
+        report("fail", "Ollama is not running.", "Start OpenKatzeAI with its icon, or run: sudo systemctl restart ollama")
+
+    models = []
+    if up:
+        try:
+            models = _ollama("/api/tags").get("models") or []
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+        if models:
+            total = sum(m.get("size", 0) for m in models)
+            report("ok", f"{len(models)} model(s) installed ({human_size(total)})")
+        else:
+            report("fail", "No models are installed.", "Download one under Settings and models, or run: bash install.sh")
+
+    # --- graphics card
+    try:
+        cards = [l for l in subprocess.run(["lspci"], capture_output=True, text=True, timeout=10).stdout.splitlines()
+                 if re.search(r"VGA|3D|Display", l)]
+    except (OSError, subprocess.SubprocessError):
+        cards = []
+    amd = [c for c in cards if re.search(r"AMD|ATI|Radeon", c, re.I)]
+    nvidia = [c for c in cards if "NVIDIA" in c.upper()]
+    for c in cards:
+        report("info", "Graphics card: " + c.split(": ", 1)[-1])
+    if not cards:
+        report("warn", "No graphics card found (or lspci is missing).", "Without a graphics card the model runs on the processor, which is slow.")
+    if amd:
+        if os.path.exists("/dev/kfd"):
+            report("ok", "AMD compute driver is available (/dev/kfd)")
+        else:
+            report("fail", "The AMD compute driver (/dev/kfd) is missing.",
+                   "Run: bash install.sh (it installs firmware-amd-graphics), then restart the computer.")
+        user = pwd.getpwuid(os.getuid()).pw_name
+        active = {grp.getgrgid(g).gr_name for g in os.getgroups()}
+        for group in ("render", "video"):
+            try:
+                members = grp.getgrnam(group).gr_mem
+            except KeyError:
+                continue
+            if group in active:
+                report("ok", f"You may use the graphics card (group '{group}')")
+            elif user in members:
+                report("warn", f"You were added to the group '{group}', but it is not active yet.", "Restart the computer (or log out and in).")
+            else:
+                report("fail", f"You are not in the group '{group}'.", f"Run: sudo usermod -aG render,video {user}  and restart the computer.")
+    if nvidia and not shutil.which("nvidia-smi"):
+        report("warn", "NVIDIA card found, but the NVIDIA driver (nvidia-smi) is missing.", "Install the NVIDIA driver for your distribution.")
+
+    # --- disk space for models
+    folder = next((f for f in (os.environ.get("OLLAMA_MODELS"), "/usr/share/ollama/.ollama/models",
+                               os.path.join(HOME, ".ollama", "models")) if f and os.path.isdir(f)), None)
+    if folder:
+        free = shutil.disk_usage(folder).free
+        report("ok" if free > 20e9 else "warn", f"Free disk space for models: {human_size(free)}",
+               "" if free > 20e9 else "Less than 20 GB free: there may not be room for another model.")
+
+    # --- does the model fit on the graphics card, and how fast is it?
+    if up and models and not quick:
+        names = [m["name"] for m in models]
+        try:
+            loaded = [m["name"] for m in _ollama("/api/ps").get("models") or []]
+        except (urllib.error.URLError, OSError, ValueError):
+            loaded = []
+        DEFAULT = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
+        name = next((n for n in loaded if n in names), DEFAULT if DEFAULT in names else names[0])
+        print(f"\n       Testing {name} on the graphics card with 16K conversation memory.")
+        print("       Loading can take up to a minute the first time...", flush=True)
+        try:
+            caps = _ollama("/api/show", {"model": name}).get("capabilities") or []
+            body = {"model": name, "prompt": "Count from 1 to 30, separated by spaces.", "stream": False,
+                    "keep_alive": "30m", "options": {"num_ctx": 16384, "num_predict": 64}}
+            if "thinking" in caps:
+                body["think"] = False
+            t0 = time.time()
+            r = _ollama("/api/generate", body, timeout=600)
+            tps = r.get("eval_count", 0) / (r.get("eval_duration") or 1) * 1e9
+            report("info", f"Loading took {r.get('load_duration', 0) / 1e9:.1f} s, the whole test {time.time() - t0:.1f} s")
+            ps = next((m for m in _ollama("/api/ps").get("models") or [] if m.get("name") == name), None)
+            share = round(ps["size_vram"] / ps["size"] * 100) if ps and ps.get("size") else None
+            if share is None:
+                report("warn", "Could not see where the model is loaded.")
+            elif share >= 100:
+                report("ok", f"The model is completely on the graphics card · {tps:.1f} tokens/s")
+            else:
+                report("fail", f"Only {share}% of the model fits on the graphics card · {tps:.1f} tokens/s (slow)",
+                       "Choose a smaller conversation memory in Settings, or a smaller model. Close games or other "
+                       "programs that use video memory.")
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            report("fail", f"Testing the model failed: {e}", "Look at Ollama's log: journalctl -u ollama -e")
+
+    # --- web search
+    print()
+    if LocalSearch.installed():
+        if LocalSearch.reachable():
+            try:
+                n = len(search_searxng("open source", LocalSearch.URL))
+                report("ok" if n else "warn", f"Local search engine (SearXNG) answers · {n} results",
+                       "" if n else "SearXNG runs, but found nothing: is there an internet connection?")
+            except ToolError as e:
+                report("warn", f"Local search engine (SearXNG): {e}")
+        else:
+            report("info", "Local search engine (SearXNG) is installed; it starts together with OpenKatzeAI.")
+    else:
+        report("info", "No local search engine installed (optional, more reliable): bash install-search.sh")
+    if not quick:
+        working = []
+        for name, function in ENGINES:
+            try:
+                if relevant("open source", function("open source")):
+                    working.append(name)
+            except Exception:
+                pass
+        if working:
+            report("ok", "Web search works via " + ", ".join(working))
+        else:
+            report("warn", "None of the public search engines answered.",
+                   "No internet connection? Then this is fine: OpenKatzeAI works offline, only web search is unavailable.")
+
+    # --- OpenKatzeAI itself
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/icon.svg", timeout=2):
+            report("ok", f"OpenKatzeAI is running at http://127.0.0.1:{PORT}")
+    except (urllib.error.URLError, OSError):
+        report("info", "OpenKatzeAI is not running right now (start it with its icon or ./start.sh).")
+    conversations = sum(1 for _ in _all_conversations())
+    report("info", f"{conversations} saved conversation(s), memory {human_size(len(memory_read().encode()))}")
+
+    print()
+    if count["fail"]:
+        print(f"{count['fail']} problem(s) found. Fix the items marked FAIL, then run this check again.")
+    elif count["warn"]:
+        print(f"Everything important works. {count['warn']} warning(s) above.")
+    else:
+        print("Everything looks good.")
+    return 1 if count["fail"] else 0
+
+
 def test_search(query):
     print(f"Searching for: {query}\n")
     for name, function in ENGINES:
@@ -910,6 +1245,8 @@ def test_search(query):
 
 
 def main():
+    if "--check" in sys.argv:
+        sys.exit(self_check(quick="--quick" in sys.argv))
     if "--test-search" in sys.argv:
         i = sys.argv.index("--test-search")
         return test_search(" ".join(sys.argv[i + 1:]) or "news today")
@@ -923,13 +1260,24 @@ def main():
             webbrowser.open(url)
         return
     print(f"OpenKatzeAI is running at {url}")
-    print("Keep this window open. Press Ctrl+C to stop.")
+    # "./start.sh --stop" sends SIGTERM: stop the same clean way as Ctrl+C.
+    def on_terminate(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_terminate)
+    LocalSearch.start()
+    if LocalSearch.installed():
+        print(f"Local search engine (SearXNG): {LocalSearch.URL}")
+    print("Keep this window open. Press Ctrl+C to stop." if sys.stdout.isatty() else "Running in the background.")
     if "--no-browser" not in sys.argv:
         webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopped.")
+    finally:
+        stop_commands()
+        LocalSearch.stop()
+        server.server_close()
 
 
 if __name__ == "__main__":

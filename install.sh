@@ -21,8 +21,9 @@ command -v python3 >/dev/null 2>&1 || NEEDED="$NEEDED python3"
 command -v curl    >/dev/null 2>&1 || NEEDED="$NEEDED curl"
 command -v lspci   >/dev/null 2>&1 || NEEDED="$NEEDED pciutils"
 command -v zstd    >/dev/null 2>&1 || NEEDED="$NEEDED zstd"
+command -v git     >/dev/null 2>&1 || NEEDED="$NEEDED git"
 if [ -n "$NEEDED" ]; then
-  echo "[1/6] Installing:$NEEDED"
+  echo "[1/7] Installing:$NEEDED"
   if command -v apt-get >/dev/null 2>&1; then
     sudo apt-get update
     sudo apt-get install -y $NEEDED
@@ -31,11 +32,11 @@ if [ -n "$NEEDED" ]; then
     exit 1
   fi
 else
-  echo "[1/6] Basic tools are present."
+  echo "[1/7] Basic tools are present."
 fi
 
 # 2. AMD graphics firmware (Debian keeps it in non-free-firmware)
-echo "[2/6] Checking the graphics card..."
+echo "[2/7] Checking the graphics card..."
 if lspci | grep -iE "vga|display|3d" | grep -qiE "amd|ati"; then
   if command -v dpkg >/dev/null 2>&1 && ! dpkg -s firmware-amd-graphics >/dev/null 2>&1; then
     echo "      firmware-amd-graphics is missing."
@@ -63,14 +64,14 @@ fi
 
 # 3. Ollama (automatically installs the ROCm build for AMD cards)
 if command -v ollama >/dev/null 2>&1; then
-  echo "[3/6] Ollama is installed; updating it to the latest version..."
+  echo "[3/7] Ollama is installed; updating it to the latest version..."
 else
-  echo "[3/6] Installing Ollama..."
+  echo "[3/7] Installing Ollama..."
 fi
 curl -fsSL https://ollama.com/install.sh | sh
 
 # 4. Ollama settings: only reachable from this computer, efficient with video memory
-echo "[4/6] Configuring Ollama..."
+echo "[4/7] Configuring Ollama..."
 if [ -d /etc/systemd/system ] && systemctl list-unit-files 2>/dev/null | grep -q '^ollama.service'; then
   sudo mkdir -p /etc/systemd/system/ollama.service.d
   sudo rm -f /etc/systemd/system/ollama.service.d/lokale-ai.conf   # from the earlier version
@@ -85,6 +86,8 @@ Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
 Environment="OLLAMA_KEEP_ALIVE=30m"
 # One model at a time: a big model fills the card on its own
 Environment="OLLAMA_MAX_LOADED_MODELS=1"
+# One request at a time: every extra parallel slot needs its own memory for the conversation
+Environment="OLLAMA_NUM_PARALLEL=1"
 EOF
   sudo systemctl daemon-reload
   sudo systemctl enable ollama >/dev/null 2>&1 || true
@@ -95,18 +98,18 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 if ! curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
-  OLLAMA_HOST=127.0.0.1:11434 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_MAX_LOADED_MODELS=1 \
+  OLLAMA_HOST=127.0.0.1:11434 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1 \
     nohup ollama serve >/tmp/ollama.log 2>&1 &
   sleep 3
 fi
 
 # 5. Download the default model (16.6 GB)
-echo "[5/6] Downloading the model: $MODEL"
+echo "[5/7] Downloading the model: $MODEL"
 echo "      This is 16.6 GB and can take a while. You may stop and run the script again: it continues where it was."
 ollama pull "$MODEL"
 
 # 6. Shortcut in the applications menu and on the desktop
-echo "[6/6] Creating a shortcut..."
+echo "[6/7] Creating a shortcut..."
 chmod +x "$DIR/start.sh" "$DIR/server.py"
 SHORTCUT="[Desktop Entry]
 Type=Application
@@ -127,6 +130,16 @@ if [ -d "$DESKTOP" ]; then
   gio set "$DESKTOP/openkatzeai.desktop" metadata::trusted true 2>/dev/null || true
 fi
 
+# 7. The local search engine (SearXNG): private and more reliable web search.
+#    Skip it with:  OPENKATZEAI_NO_SEARCH=1 bash install.sh
+if [ -z "$OPENKATZEAI_NO_SEARCH" ]; then
+  echo "[7/7] Installing the local search engine (SearXNG)..."
+  bash "$DIR/install-search.sh" || echo "      The local search engine could not be installed; web search still works without it."
+else
+  echo "[7/7] Skipping the local search engine."
+fi
+chmod +x "$DIR/install-search.sh" 2>/dev/null || true
+
 echo ""
 echo "=== Done! ==="
 if [ -n "$RESTART_NEEDED" ]; then
@@ -136,5 +149,4 @@ fi
 echo "Start OpenKatzeAI with the 'OpenKatzeAI' icon in your menu or on your desktop,"
 echo "or in this folder with:  ./start.sh"
 echo ""
-echo "To check that the graphics card is used: ask a question, then run 'ollama ps'."
-echo "It should say '100% GPU'."
+echo "To check that everything works (graphics card, model, search):  ./start.sh --check"

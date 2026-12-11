@@ -187,6 +187,7 @@ dialog::backdrop{background:rgba(0,0,0,.35)}
 .dbody textarea{width:100%;min-height:120px;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px;font:13px var(--mono);resize:vertical}
 #folderPath{font:13px var(--mono)}
 .dbody a{color:inherit}
+.explain code{white-space:nowrap;font:12.5px var(--mono);background:var(--code);padding:1px 5px;border-radius:5px}
 
 /* context meter */
 #meter{font-size:13px;color:var(--muted);padding:4px 6px;border-radius:8px}
@@ -330,16 +331,26 @@ body.dragging #drop{display:flex}
     <div class="explain" id="instructionsStatus" style="margin-top:4px"></div>
 
     <h3>Web search</h3>
-    <p class="explain">Search uses DuckDuckGo and Mojeek, with safe search off. Optionally add the address of your own <a href="https://docs.searxng.org" target="_blank" rel="noopener noreferrer">SearXNG</a>, which is then used first ('json' must be enabled under search.formats).</p>
-    <div class="row2"><input type="url" id="optSearxng" placeholder="http://127.0.0.1:8888" spellcheck="false"></div>
+    <p class="explain" id="searchStatus"></p>
+    <p class="explain">Without it, search uses DuckDuckGo and Mojeek, with safe search off. To use another <a href="https://docs.searxng.org" target="_blank" rel="noopener noreferrer">SearXNG</a> instead, enter its address ('json' must be enabled under search.formats).</p>
+    <div class="row2"><input type="url" id="optSearxng" placeholder="Another SearXNG, for example http://192.168.1.5:8888" spellcheck="false"></div>
 
     <h3>Memory</h3>
-    <p class="explain">Facts the model remembered itself (for example new information from the web). It receives these in every conversation. You can edit or clear them here.</p>
+    <p class="explain">Facts the model remembered itself (for example new information from the web). Every new conversation starts with these. You can edit or clear them here.</p>
     <textarea id="memoryText" spellcheck="false"></textarea>
     <div class="row2" style="justify-content:flex-end;margin-top:8px">
       <span class="explain" id="memoryStatus" style="margin:0;flex:1"></span>
       <button class="btn" id="memoryClear">Clear</button>
       <button class="btn primary" id="memorySave">Save</button>
+    </div>
+
+    <h3>Backup</h3>
+    <p class="explain">Save all conversations, the memory and these settings in one file, for example on a USB stick. Restoring adds what is missing and updates what is newer; it never deletes anything.</p>
+    <div class="row2">
+      <button class="btn" id="backupBtn">Download a backup</button>
+      <button class="btn" id="restoreBtn">Restore a backup…</button>
+      <input type="file" id="restoreFile" accept=".json,application/json" hidden>
+      <span class="explain" id="backupStatus" style="margin:0;flex:1"></span>
     </div>
 
     <h3>About</h3>
@@ -770,8 +781,15 @@ async function selectModel(name){
   drawModelButton(); drawChips(); drawMeter(); drawMessages();
   preload(name);
 }
-let loadSeq = 0;
-async function preload(name){
+let loadSeq = 0, warmedAt = 0;
+async function warmUp(){
+  // Load the chosen model in the background, so the next answer does not wait for loading. Silent, at most every 20 s.
+  if(busy || !settings.model || loadingModel || Date.now() - warmedAt < 20000) return;
+  warmedAt = Date.now();
+  await refreshLoaded();
+  if(!isLoaded(settings.model)) preload(settings.model, true);
+}
+async function preload(name, quiet = false){
   if(!name || isLoaded(name) || loadingModel === name) return;
   const seq = ++loadSeq;
   loadingModel = name; drawModelButton(); status("Loading " + shortName(name) + "…");
@@ -784,7 +802,7 @@ async function preload(name){
     // Same num_ctx as the chat requests, otherwise Ollama would load the model a second time.
     const r = await api("/api/generate", {method: "POST", body: JSON.stringify({model: name, stream: false, keep_alive: KEEP_ALIVE, options: {num_ctx: numCtx(name)}})});
     await r.json();
-    if(seq === loadSeq) toast(`${shortName(name)} is ready (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
+    if(seq === loadSeq && !quiet) toast(`${shortName(name)} is ready (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
   }catch(e){
     if(seq === loadSeq) toast("Loading failed: " + e.message);
   }finally{
@@ -833,9 +851,19 @@ async function persist(c){
       s.again = false;
       await api("/app/conversation/" + c.id, {method: "POST", body: JSON.stringify(c, (k, v) => k === "_live" ? undefined : v)});
     }while(s.again);
-  }catch(e){ toast("Could not save the conversation: " + e.message); }
+    if(s.failed){ s.failed = false; toast("Saved again ✓"); }
+  }catch(e){
+    // Keep trying every few seconds (for example while OpenKatzeAI restarts); warn only once.
+    if(!s.failed) toast("Could not save the conversation: " + e.message + ". Trying again…", 6000);
+    s.failed = true;
+    clearTimeout(s.retry); s.retry = setTimeout(() => persist(c), 5000);
+  }
   finally{ s.busy = false; }
 }
+window.addEventListener("beforeunload", e => {
+  // The browser asks "Leave page?" while an answer is being written or something is not saved yet.
+  if(busy || Object.values(saving).some(x => x.busy || x.failed)){ e.preventDefault(); e.returnValue = ""; }
+});
 async function openChat(id){
   if(busy){ toast("Wait until the answer is finished, or stop it first."); return; }
   if(current && current.id === id){ $("#sidebar").classList.remove("open"); return; }
@@ -1036,7 +1064,9 @@ function fillMessage(d, m, i){
     if(m.content) html += `<div class="content">${markdown(m.content)}</div>`;
     if(m._live && !m.content && !(m.tool_calls && m.tool_calls.length) && !(m.thinking && m.thinking.trim())) html += `<span class="cursor"></span>`;
     if(!m._live && m.content){
-      const meta = [shortName(m.model), m.stats && m.stats.tps ? m.stats.tps + " tokens/s" : "", m.stats && m.stats.secs ? m.stats.secs + " s" : ""].filter(Boolean).join(" · ");
+      const st = m.stats || {};
+      const meta = [shortName(m.model), st.tps ? st.tps + " tokens/s" : "", st.first ? "first word after " + st.first + " s" : "",
+        st.secs ? st.secs + " s" : ""].filter(Boolean).join(" · ");
       html += `<div class="actions"><button data-a="copy">Copy</button><span class="meta">${esc(meta)}</span></div>`;
     }
     if(m._error) html += `<div class="error">${esc(m._error)}</div>`;
@@ -1203,7 +1233,8 @@ function systemPrompt(withTools, model){
   if(withTools && settings.mode !== "ask"){
     s += "\n\nWORK AUTONOMOUSLY: the user wants you to keep working until the task is completely done, without asking whether you may continue. Make reasonable choices yourself. Look up missing information yourself first (in the files, with commands or on the web). Check your work (for example by building or testing) and fix problems yourself. Only ask the user a question when you truly cannot continue or when a choice really depends on them; then stop and ask one clear question. End with a short summary of what you did.";
   }
-  if(memoryCache.trim()) s += `\n\nThings you remembered earlier (newer than your own knowledge):\n${memoryCache.trim()}`;
+  const memory = current && typeof current.memory === "string" ? current.memory : memoryCache;
+  if(memory.trim()) s += `\n\nThings you remembered earlier (newer than your own knowledge):\n${memory.trim()}`;
   if(current && current.summary) s += `\n\nSummary of the earlier part of this conversation (you no longer see those messages):\n${current.summary}`;
   if(settings.instructions.trim()) s += `\n\nInstructions from the user (these take priority over everything above):\n${settings.instructions.trim()}`;
   return s;
@@ -1329,6 +1360,9 @@ async function answer(model){
   drawTurnBar();
   document.querySelectorAll(".msg.user .actions [data-a=edit]").forEach(b => b.remove());
   await loadMemory();
+  // The memory is fixed per conversation. If it changed in the middle of a conversation, the start of
+  // everything sent to the model would change, and Ollama would have to process the whole conversation again.
+  if(typeof current.memory !== "string") current.memory = memoryCache;
   await getInfo(model);
   let withTools = can(model, "tools");
   let finished = false;
@@ -1347,6 +1381,7 @@ async function answer(model){
       if(withTools) body.tools = toolList();
       if(can(model, "thinking")) body.think = thinkOn(model);
       const t0 = performance.now();
+      let firstAt = 0, drawEvery = 60;
       let r;
       try{
         r = await api("/api/chat", {method: "POST", body: JSON.stringify(body), signal: aborter.signal});
@@ -1367,10 +1402,12 @@ async function answer(model){
         if(pm.thinking) m.thinking += pm.thinking;
         if(pm.content){ raw += pm.content; const s = splitThink(raw); if(s.think) m.thinking = s.think; m.content = s.answer; }
         if(pm.tool_calls && pm.tool_calls.length) m.tool_calls = (m.tool_calls || []).concat(pm.tool_calls);
+        if(!firstAt && (pm.content || pm.thinking)) firstAt = performance.now();
         if(m.content && status.text() !== "Writing…" && !part.done) status("Writing…");
         if(part.done){
           const tps = part.eval_count && part.eval_duration ? part.eval_count / (part.eval_duration / 1e9) : 0;
-          m.stats = {tps: Math.round(tps * 10) / 10, secs: Math.round((performance.now() - t0) / 100) / 10, tokens: part.eval_count || 0};
+          m.stats = {tps: Math.round(tps * 10) / 10, secs: Math.round((performance.now() - t0) / 100) / 10, tokens: part.eval_count || 0,
+            first: firstAt ? Math.round((firstAt - t0) / 100) / 10 : 0};
           if(part.prompt_eval_count){
             // Real size of the conversation as the model saw it (prompt + this answer).
             m.usage = {prompt: part.prompt_eval_count, output: part.eval_count || 0, from: current.summarisedUpTo || 0, ctx: numCtx(model)};
@@ -1380,7 +1417,13 @@ async function answer(model){
           status("");
         }
         const now = performance.now();
-        if(now - last > 60){ update(i); last = now; }
+        if(now - last > drawEvery){
+          update(i);
+          // Long answers take longer to draw: draw less often then, so the browser stays smooth.
+          const took = performance.now() - now;
+          drawEvery = Math.min(400, Math.max(60, took * 6));
+          last = performance.now();
+        }
       }
       m._live = false; update(i); save();
       if(!isLoaded(model)) refreshLoaded();
@@ -1703,6 +1746,14 @@ async function openSettings(){
   $("#instructionsStatus").textContent = "";
   $("#memoryText").value = await loadMemory();
   $("#memoryStatus").textContent = "";
+  $("#backupStatus").textContent = "";
+  api("/app/status").then(r => r.json()).then(st => {
+    $("#searchStatus").innerHTML = {
+      local: "Your own search engine (SearXNG) is running and is used for every web search.",
+      starting: "Your own search engine (SearXNG) is installed and starting.",
+      none: "Tip: for more reliable, private search, install your own search engine once with <code>bash install-search.sh</code> in the OpenKatzeAI folder.",
+    }[st.search] || "";
+  }).catch(() => {});
   if(!$("#settingsDialog").open) $("#settingsDialog").showModal();
   loadModels();
 }
@@ -1799,18 +1850,54 @@ $("#memorySave").onclick = async () => {
 };
 $("#memoryClear").onclick = () => { if(confirm("Clear the whole memory?")){ $("#memoryText").value = ""; $("#memorySave").click(); } };
 
+/* ---------- backup ---------- */
+$("#backupBtn").onclick = async () => {
+  $("#backupStatus").textContent = "Preparing…";
+  try{
+    const data = await (await api("/app/backup")).json();
+    data.settings = Object.assign({}, settings);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type: "application/json"}));
+    a.download = `openkatzeai-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    $("#backupStatus").textContent = `Saved: ${data.conversations.length} conversation(s).`;
+  }catch(e){ $("#backupStatus").textContent = "Failed: " + e.message; }
+};
+$("#restoreBtn").onclick = () => $("#restoreFile").click();
+$("#restoreFile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if(!f) return;
+  $("#backupStatus").textContent = "Restoring…";
+  try{
+    const data = JSON.parse(await f.text());
+    const r = await (await api("/app/restore", {method: "POST", body: JSON.stringify(data)})).json();
+    let msg = `Restored: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged`
+      + (r.memory_lines ? `, ${r.memory_lines} memory line(s) added.` : ".");
+    if(data.settings && typeof data.settings === "object" && confirm("Also restore the settings from this backup (model, language, instructions, …)?")){
+      for(const k of Object.keys(settings)) if(k in data.settings && typeof data.settings[k] === typeof settings[k]) settings[k] = data.settings[k];
+      if(!MODES[settings.mode]) settings.mode = "ask";
+      saveSettings(); msg += " Settings restored.";
+      openSettings(); drawAll();
+    }
+    $("#backupStatus").textContent = msg;
+    await loadIndex();
+  }catch(err){ $("#backupStatus").textContent = "Failed: " + (err instanceof SyntaxError ? "this is not a backup file." : err.message); }
+};
+
 /* =========================================================================
    Folder picker
    ========================================================================= */
-let folderNow = "", browseSeq = 0, browsing = Promise.resolve(null);
-function browse(path){ browsing = loadFolder(path); return browsing; }
+let folderNow = "", browseSeq = 0, browsing = Promise.resolve(null), pathTyped = false;
+function browse(path){ pathTyped = false; browsing = loadFolder(path); return browsing; }
 async function loadFolder(path){
   const seq = ++browseSeq;
   try{
     const d = await (await api("/app/browse?path=" + encodeURIComponent(path || ""))).json();
     if(seq !== browseSeq) return null;     // a newer request was made meanwhile: ignore this older answer
     if(path && !d.found) toast(`The folder "${path}" does not exist. Showing your home folder instead.`);
-    folderNow = d.path; $("#folderPath").value = d.path;
+    folderNow = d.path;
+    if(!pathTyped) $("#folderPath").value = d.path;   // never overwrite what you are typing
     $("#folderUp").disabled = !d.parent; $("#folderUp").dataset.path = d.parent || "";
     $("#folderHome").dataset.path = d.home;
     const l = $("#folderList"); l.innerHTML = "";
@@ -1829,6 +1916,7 @@ $("#folderUp").onclick = e => browse(e.currentTarget.dataset.path);
 $("#folderHome").onclick = e => browse(e.currentTarget.dataset.path);
 $("#folderGo").onclick = () => browse($("#folderPath").value);
 $("#folderPath").onkeydown = e => { if(e.key === "Enter") browse($("#folderPath").value); };
+$("#folderPath").oninput = () => { pathTyped = true; };
 $("#folderPick").onclick = async () => {
   // Use what is typed in the path field, after the folder list has finished loading.
   const typed = $("#folderPath").value.trim();
@@ -1878,6 +1966,7 @@ $("#searchChats").oninput = e => {
 const box = $("#input");
 function autosize(){ box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 240) + "px"; }
 box.addEventListener("input", autosize);
+box.addEventListener("input", warmUp);
 box.addEventListener("keydown", e => {
   if(e.key === "Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); if(!busy) send(); }
 });
@@ -1904,6 +1993,7 @@ document.addEventListener("keydown", e => {
   await loadModels();
   await refreshLoaded();
   if(!models.length && !status.text().startsWith("Error:")) openSettings();
+  else warmUp();     // so the first answer does not have to wait for loading
   $("#input").focus();
 })();
 setInterval(() => { if(!busy && status.text().startsWith("Error:")) loadModels(); }, 5000);

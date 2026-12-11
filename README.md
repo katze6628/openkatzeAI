@@ -37,13 +37,17 @@ internet.
 7. [Working with your files](#working-with-your-files)
 8. [Privacy and freedom](#privacy-and-freedom)
 9. [Where your data lives](#where-your-data-lives)
-10. [Upgrading from the earlier version](#upgrading-from-the-earlier-version)
-11. [Troubleshooting](#troubleshooting)
-12. [How it works](#how-it-works)
-13. [Running the tests](#running-the-tests)
-14. [Project principles](#project-principles)
-15. [Changelog](#changelog)
-16. [License](#license)
+10. [Backup](#backup)
+11. [Updating](#updating)
+12. [Web search and your own search engine](#web-search-and-your-own-search-engine)
+13. [Speed](#speed)
+14. [Upgrading from the earlier version](#upgrading-from-the-earlier-version)
+15. [Troubleshooting](#troubleshooting)
+16. [How it works](#how-it-works)
+17. [Running the tests](#running-the-tests)
+18. [Project principles](#project-principles)
+19. [Changelog](#changelog)
+20. [License](#license)
 
 ---
 
@@ -93,7 +97,11 @@ The installer will:
    efficiently and keeps one model loaded at a time;
 5. download the default model (16.6 GB; you can stop and run the installer
    again to continue where it was);
-6. add an **OpenKatzeAI** shortcut to your applications menu and desktop.
+6. add an **OpenKatzeAI** shortcut to your applications menu and desktop;
+7. install your own private search engine (SearXNG) for reliable web search.
+   Skip this step with `OPENKATZEAI_NO_SEARCH=1 bash install.sh`.
+
+When it is done, run `./start.sh --check` to make sure everything works.
 
 If the installer asks you to restart the computer, do so. New graphics
 firmware and group access only become active after a restart.
@@ -113,6 +121,8 @@ From a terminal in the project folder:
 | `./start.sh --stop` | Stop OpenKatzeAI |
 | `./start.sh --restart` | Stop and start again, for example after an update |
 | `./start.sh --foreground` | Run in the terminal and show its messages (`Ctrl+C` stops) |
+| `./start.sh --check` | Check that everything works and explain what to fix (see [Troubleshooting](#troubleshooting)) |
+| `./start.sh --update` | Download the newest version from GitHub and restart (see [Updating](#updating)) |
 
 OpenKatzeAI uses almost no memory while you are not chatting, so you can leave
 it running. Its log is kept in `~/.local/state/openkatzeai/server.log`.
@@ -292,10 +302,99 @@ Everything is stored as ordinary files that you can open, copy and back up:
 | Models | Ollama's own folder (`/usr/share/ollama/.ollama/models` for the system service) |
 | Settings | Your browser's local storage |
 
-To back up all your conversations, copy the `conversations` folder.
+| Your own search engine | `~/.local/share/openkatzeai/searxng/` (program and `settings.yml`) |
+| Logs | `~/.local/state/openkatzeai/` (`server.log`, `searxng.log`) |
 
 Both `conversations/` and `memory.md` are listed in `.gitignore`, so they can
 never end up on GitHub by accident.
+
+## Backup
+
+**Settings and models → Backup → Download a backup** saves all conversations,
+the memory and your settings in one file (`openkatzeai-backup-<date>.json`).
+Keep it somewhere safe, for example on a USB stick.
+
+**Restore a backup…** reads such a file back. It adds conversations that are
+missing, replaces a conversation only when the one in the backup is newer, adds
+memory lines that are missing, and asks whether you also want the settings back.
+It never deletes anything, so restoring is always safe.
+
+## Updating
+
+```bash
+./start.sh --update
+```
+
+This downloads the newest version from GitHub and restarts OpenKatzeAI when it
+was running. Your conversations, memory and settings are not touched. The
+command shows what changed.
+
+- **The first time**, when your folder is a plain copy instead of a `git`
+  copy, the command turns it into one. Before that, it saves a copy of the
+  whole folder in `~/.local/state/openkatzeai/backup-before-update-<date>.tar.gz`
+  and removes the unused files of the very first (Dutch) version.
+- **When you changed project files yourself**, the update stops and lists
+  them, so nothing is lost.
+- **Your own search engine** is updated at the same time.
+
+## Web search and your own search engine
+
+When **Web** is on, the model searches by itself when it needs current
+information, and can read web pages.
+
+The best way is your **own search engine, SearXNG**. It is free software that
+asks many search engines at once and returns the results without tracking,
+cookies or adverts. `install.sh` installs it (or run `bash install-search.sh`
+later). It then:
+
+- only listens on your own computer (127.0.0.1, port 8888);
+- **starts and stops together with OpenKatzeAI**, so there is nothing to
+  manage;
+- is used automatically for every web search, with safe search off;
+- keeps its settings in `~/.local/share/openkatzeai/searxng/settings.yml`
+  (your own changes there are kept when updating).
+
+Without it, OpenKatzeAI searches DuckDuckGo and Mojeek directly. That also
+works, but those sites sometimes ask for a robot check, and then searching
+fails for a while. To use a SearXNG somewhere else on your network, enter its
+address under *Settings → Web search*.
+
+The search engines that SearXNG asks still see your computer's internet
+address, but no cookies or profile are sent. Every search stays on your
+computer otherwise.
+
+## Speed
+
+OpenKatzeAI does several things to make answers start sooner and keep the
+graphics card free for the model:
+
+- **The model is loaded as soon as you open the app** (and again when you start
+  typing after it was unloaded), so your first question does not wait for
+  loading.
+- **Only one model is on the graphics card**, and Ollama handles **one request
+  at a time** (`OLLAMA_NUM_PARALLEL=1`). Each extra parallel slot would need
+  its own memory for the conversation.
+- **The start of every request stays the same within a conversation.** Ollama
+  can then reuse its work for everything it has already read, instead of
+  reading the whole conversation again. For this, the memory is fixed when a
+  conversation starts. Facts the model learns during a conversation are still
+  in that conversation itself.
+- **Long answers are drawn less often** while they are written, so the browser
+  stays smooth.
+- Every answer shows its **speed** and **how long it took before the first
+  word**. That second number is mostly the time to read the conversation.
+
+What you can do yourself:
+
+- **Think off** gives much faster answers with reasoning models, which is fine
+  for simple questions.
+- **A smaller conversation memory** (Settings) makes reading faster and leaves
+  more room on the graphics card. 16K is a good default.
+- **A model that fits completely on the graphics card** is many times faster
+  than one that partly runs on the processor. The dot next to the model name
+  and `./start.sh --check` tell you.
+- **Gemma 4 26B** is a "mixture of experts" model. It often answers faster than
+  the 27B and 31B models.
 
 ## Upgrading from the earlier version
 
@@ -312,6 +411,12 @@ The first version of this project had a Dutch interface and was called
 
 ## Troubleshooting
 
+**Start here:** run `./start.sh --check`. It checks Ollama and its version,
+your graphics card and driver, your access to the card, free disk space,
+whether the model fits completely on the graphics card and how fast it is, web
+search, and your own search engine. It explains every problem in plain words,
+with what to do. Add `--quick` to skip the model and search tests.
+
 | Problem | What to do |
 |---|---|
 | "Ollama is not running" | Start again via the icon, or run `sudo systemctl restart ollama`. |
@@ -320,7 +425,8 @@ The first version of this project had a Dutch interface and was called
 | Slow, or the model will not load | Choose a smaller *Conversation memory* in Settings (for example 8K), or a smaller model. |
 | "This model cannot use files, the web or memory" | That model has no tool support. It still answers from its own knowledge. Choose a model marked *tools* for files and web search. |
 | Images cannot be added | Choose a model marked *images*. |
-| Web search does not work | Run `python3 server.py --test-search your question` to see which search engines respond. |
+| Web search does not work | Install your own search engine: `bash install-search.sh`. Or run `python3 server.py --test-search your question` to see which search engines respond. |
+| The browser asks "Leave page?" | An answer is still being written, or something was not saved yet. Wait a moment, or stay on the page. |
 | "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look in `~/.local/state/openkatzeai/server.log`. |
 | The page says "Invalid token" | OpenKatzeAI was restarted. Reload the page. |
 | Ollama's log | `journalctl -u ollama -e` |
@@ -334,7 +440,8 @@ The first version of this project had a Dutch interface and was called
  server.py  ──────────────►  Ollama (127.0.0.1:11434)  ──►  your graphics card
      │
      ├─ file actions inside the folder you assigned
-     ├─ web search (DuckDuckGo / Mojeek / your SearXNG)
+     ├─ starts and stops your own search engine (SearXNG, 127.0.0.1:8888)
+     ├─ web search (your SearXNG, or DuckDuckGo / Mojeek)
      └─ conversations/ and memory.md on disk
 ```
 
@@ -345,8 +452,10 @@ The first version of this project had a Dutch interface and was called
 | `web/icon.svg` | The OpenKatzeAI cat: black in light mode, white in dark mode. Used in the browser tab, the app and this README. |
 | `web/icon-app.svg` | The cat in white on a black square, for the applications menu, the desktop and notifications (visible on any background). |
 | `install.sh` | One-time installation. |
-| `start.sh` | Starts Ollama if needed, then the server in the background, and opens the browser. Also stops and restarts it. |
+| `install-search.sh` | Installs or updates your own search engine (SearXNG). Called by `install.sh`. |
+| `start.sh` | Starts Ollama if needed, then the server in the background, and opens the browser. Also stops, restarts, checks and updates. |
 | `tests/` | Automated tests (see below). |
+| `.github/workflows/tests.yml` | Runs all tests on GitHub for every change. |
 
 The server's endpoints, for the curious:
 
@@ -359,6 +468,8 @@ The server's endpoints, for the curious:
 | `GET /app/browse?path=` | List folders for the folder picker |
 | `GET /app/conversations[?search=]` | List or search conversations |
 | `GET/POST/DELETE /app/conversation/<id>` | Read, save or delete one conversation |
+| `GET /app/backup` · `POST /app/restore` | Download or restore a backup |
+| `GET /app/status` | Whether your own search engine is running |
 
 ## Running the tests
 
@@ -374,9 +485,13 @@ node tests/markdown_test.js
 # The whole app in a real browser, against a fake Ollama (tests/mock_ollama.py).
 # Needs Playwright:  pip install playwright && playwright install chromium
 python3 tests/e2e_test.py
+
+# The same, on a simulated computer that is six times slower
+THROTTLE=6 python3 tests/e2e_test.py
 ```
 
-The browser test walks through 52 steps: security checks, moving old data,
+The tests also run automatically on GitHub for every change (the green check or
+red cross next to each commit). The browser test walks through 58 steps: security checks, moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
 tables and code, titles, regenerating and versions, regenerating with another
 model, editing, file actions with permission prompts, all three modes,
@@ -423,8 +538,21 @@ screen.
   the home network.
 - **Scripts**: `install.sh` and `start.sh` in English, new shortcut name, one
   model on the graphics card at a time.
-- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 52-step
+- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 58-step
   browser test.
+- **Own search engine**: SearXNG installed by `install.sh`, started and
+  stopped together with OpenKatzeAI and used automatically.
+- **Self-check** (`./start.sh --check`), **one-command updates**
+  (`./start.sh --update`) and **backup and restore** in Settings.
+- **Speed**: the model is loaded when the app opens, the start of every request
+  stays identical within a conversation so Ollama can reuse its work, one
+  request at a time on the graphics card, smoother drawing of long answers,
+  and the time to the first word under every answer.
+- **More stable**: saving is retried automatically, the browser warns before
+  closing while something is unsaved, very large command output no longer
+  fills the memory, oversized or broken requests are refused cleanly, and
+  shorter time-outs for search engines.
+- **Tests on GitHub** for every change, 21 server tests and a 58-step browser test.
 - **Basics made more reliable**: the memory meter uses the model's real token
   count; a warning when a model does not fit on the graphics card; no
   terminal window (start, stop and restart from the icon or `start.sh`); the

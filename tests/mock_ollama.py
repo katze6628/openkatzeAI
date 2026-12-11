@@ -18,6 +18,7 @@ MODELS = {
     "tiny:1b": {"size": 1_000_000_000, "caps": ["completion"], "ctx": 8192, "params": "1B", "quant": "Q8_0"},
 }
 LOADED = {}   # name -> num_ctx
+VERSION = __import__("os").environ.get("MOCK_OLLAMA_VERSION", "0.40.19")
 LOG = open("/tmp/mock_log.jsonl", "a")
 lock = threading.Lock()
 
@@ -46,8 +47,9 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(d))); self.end_headers(); self.wfile.write(d)
 
-    def _stream(self, parts, delay=0.01):
+    def _stream(self, parts, delay=0.01, first=0.0):
         self.send_response(200); self.send_header("Content-Type", "application/x-ndjson"); self.end_headers()
+        time.sleep(first)   # like a real model: processing the prompt takes a moment before the first word
         try:
             for p in parts:
                 self.wfile.write((json.dumps(p) + "\n").encode()); self.wfile.flush(); time.sleep(delay)
@@ -59,6 +61,8 @@ class H(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n) or b"{}") if n else {}
 
     def do_GET(self):
+        if self.path == "/api/version":
+            return self._send(200, {"version": VERSION})
         if self.path == "/api/tags":
             return self._send(200, {"models": [{"name": n, "model": n, "size": m["size"]} for n, m in MODELS.items()]})
         if self.path == "/api/ps":
@@ -87,7 +91,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"model": name, "done": True, "done_reason": "unload"})
             time.sleep(0.4)
             LOADED.clear(); LOADED[name] = (b.get("options") or {}).get("num_ctx")
-            return self._send(200, {"model": name, "response": "", "done": True, "done_reason": "load"})
+            return self._send(200, {"model": name, "response": "1 2 3" if b.get("prompt") else "", "done": True,
+                                    "done_reason": "stop" if b.get("prompt") else "load",
+                                    "load_duration": 400_000_000, "eval_count": 64, "eval_duration": 2_000_000_000})
         if self.path == "/api/pull":
             if "fail" in name: return self._send(500, {"error": "pull model manifest: file does not exist"})
             MODELS[name] = {"size": 5_000_000_000, "caps": ["completion", "tools"], "ctx": 32768, "params": "7B", "quant": "Q4_K_M"}
@@ -125,7 +131,7 @@ class H(BaseHTTPRequestHandler):
                 parts += [{"message": {"thinking": "Let me think "}}, {"message": {"thinking": "about this."}}]
             tag = f"[{name.split('/')[-1]}] "
             parts += [{"message": {"content": tag}}] + [{"message": {"content": ANSWER[i:i + 12]}} for i in range(0, len(ANSWER), 12)]
-            return self._stream(parts + [done])
+            return self._stream(parts + [done], first=0.3)
         self._send(404, {"error": "not found"})
 
 
