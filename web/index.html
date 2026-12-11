@@ -70,6 +70,14 @@
   </div>
 </dialog>
 
+<!-- What is new after an update -->
+<dialog id="newsDialog">
+  <div class="dhead"><h2 id="newsTitle">What is new</h2><button data-close>×</button></div>
+  <div class="dbody"><div id="newsBody" class="content"></div>
+    <p class="explain" style="margin-top:14px">Not happy with this version? <code>./start.sh --rollback</code> goes back to the version you had.</p>
+  </div>
+</dialog>
+
 <!-- Confirm Fully free -->
 <dialog id="freeDialog">
   <div class="dhead"><h2>Switch on Fully free?</h2><button data-close>×</button></div>
@@ -115,8 +123,9 @@
         <option value="French">Français (French)</option>
         <option value="Spanish">Español (Spanish)</option>
       </select></label>
-    <label class="field"><span>Conversation memory<small>How much text the model can see at once. More is slower and uses more video memory. It is capped at what the model supports.</small></span>
+    <label class="field"><span>Conversation memory<small>How much text the model can see at once. Automatic uses as much as fits on your graphics card next to the model, so it stays fast. It is capped at what the model supports.</small></span>
       <select id="optCtx">
+        <option value="0">Automatic (fits your graphics card)</option>
         <option value="8192">Normal (8K)</option>
         <option value="16384">Large (16K)</option>
         <option value="32768">Very large (32K)</option>
@@ -155,6 +164,12 @@
       <input type="file" id="restoreFile" accept=".json,application/json" hidden>
       <span class="explain" id="backupStatus" style="margin:0;flex:1"></span>
     </div>
+    <p class="explain" style="margin-top:12px">Automatic backups: once a day OpenKatzeAI also saves all conversations, the memory and these settings on this computer (only you can read them). The last 7 are kept.</p>
+    <div class="row2">
+      <button class="btn" id="autoBackupNow">Make one now</button>
+      <span class="explain" id="autoBackupStatus" style="margin:0;flex:1"></span>
+    </div>
+    <div id="autoBackupList" class="backuplist"></div>
 
     <h3>Network activity</h3>
     <p class="explain">Everything OpenKatzeAI sends to the internet: web searches, web pages the model reads, model downloads and updates. Nothing else leaves your computer. The list is stored only on this computer.</p>
@@ -166,7 +181,7 @@
     <pre id="netList" class="netlist" hidden></pre>
 
     <h3>About</h3>
-    <p class="explain">OpenKatzeAI · free and open source · everything stays on your own computer. Conversations are stored in the <code>conversations</code> folder next to the program.</p>
+    <p class="explain">OpenKatzeAI <span id="appVersion"></span> · free and open source · everything stays on your own computer. Conversations are stored in the <code>conversations</code> folder next to the program.</p>
   </div>
 </dialog>
 

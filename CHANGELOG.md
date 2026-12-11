@@ -1,0 +1,171 @@
+# Changelog
+
+Every release of OpenKatzeAI. `./start.sh --update` installs the newest
+release; the app shows the notes of a new version once, after the update.
+
+## 1.0.0 – 11 December 2026
+
+The first numbered release.
+
+- **Stable releases and rollback.** `./start.sh --update` now installs the
+  newest *release* (a tested version such as v1.0.0) instead of every new
+  change. `./start.sh --rollback` goes back to the version you had before
+  (run it again to return). `./start.sh --update --latest` follows the
+  development version, and `./start.sh --version` shows which version you
+  have. After an update the app shows what is new, once.
+- **Automatic backups.** Once a day, all conversations, the memory and the
+  settings are saved in `~/.local/state/openkatzeai/backups/` (only you can
+  read them; the last 7 are kept). *Settings → Backup* lists them, with a
+  *Restore* button and *Make one now*.
+- **A previous version of every conversation.** Before a conversation file is
+  saved, the old one is kept as `.<id>.json.bak`. If a file is ever damaged,
+  the conversation is read from its previous version instead of being lost.
+- **Automatic conversation memory** (the new default). OpenKatzeAI works out
+  how much conversation fits on your graphics card next to the model, using
+  the card's free memory, the model's size and how much memory each token
+  needs (it counts only the layers that remember the whole conversation, so
+  Gemma's sliding-window and Qwen's linear-attention layers are handled). If
+  a model still ends up partly on the processor, the size is halved once and
+  the model reloaded. The old default (16K) switches to Automatic once; a size
+  you chose yourself is kept.
+
+## Before 1.0.0
+
+### December 2026 – Fixes and licence check
+
+- **Security fix: no more sign-in cookie.** Browsers send a cookie for
+  `127.0.0.1` to *every* port. So any other web server on this computer (for
+  example one started by another user) could have received it when you
+  opened it, and used OpenKatzeAI. Sign-in now works without cookies: the
+  private link ends in `#launch=<key>` (the part after `#` is never sent over
+  the network). The page trades that key for the secret (`POST /app/session`)
+  and keeps it in its own browser storage, which only this exact address and
+  port can read. A bookmark keeps working; a browser that is not signed in
+  sees "open it with its icon".
+- **Redirects are now listed in Network activity.** When a website sends the
+  model on to another address, that address is listed too.
+- Checked the code with ruff (Python), ESLint (JavaScript, run once from a
+  temporary folder; not a dependency) and shellcheck: no undefined names or
+  unreachable code. An unused import in a test was removed.
+- **Licence check.** See [Licences of everything it uses](README.md#licences-of-everything-it-uses).
+
+### December 2026 – Long files
+
+- **Cut-off actions no longer stop the answer.** When a model writes a file
+  that is too long for one step, Ollama reports
+  `invalid tool call arguments … unexpected end of JSON input`. OpenKatzeAI now
+  tells the model what happened and it writes the file again in parts (at
+  most twice per answer; after that a clear explanation is shown).
+- **`write_file` can append** (`append: true`), so long files are written in
+  parts of about 150 lines. The step is shown as *Adds to …*, and the
+  permission question says *May I add this to the file?*
+- **The model knows about the sandbox.** It is told that commands have no
+  network (so they cannot reach Ollama either) and that this is a limit of the
+  sandbox, not of the computer, so it no longer concludes that "Ollama is not
+  installed".
+
+### December 2026 – Security round
+
+- **Sign-in for you only.** The icon opens a private link that signs in your
+  browser (first with a cookie; replaced by browser storage in the next
+  round, see above). Other users of the computer get a page that says to use
+  the icon.
+  The secret survives restarts, so "Invalid token" after a restart is gone.
+- **Private files.** Conversations, memory, the secret, logs and the SearXNG
+  settings are readable only by you; older files are fixed at start.
+- **Sandbox for commands** in *Ask first* and *Autonomous* (bubblewrap): only
+  the chosen folder is writable, home is hidden, the system is read-only, no
+  internet unless you allow it in Settings. *Fully free* has no sandbox, now
+  asks for confirmation, and explains the risk.
+- **Protection against hidden instructions in web pages.** Web content is
+  marked as untrusted, the model is told to never follow orders from tool
+  output, and after web content *Autonomous* asks before writing, commands and
+  memories (*Ask first* also asks before memories).
+- **Network activity** in Settings: every outgoing connection, with time,
+  reason and destination, stored privately; can be cleared.
+- **Stop OpenKatzeAI** button in the sidebar: saves, frees the graphics card,
+  stops commands, SearXNG and the server.
+- **Strict Content-Security-Policy** (`script-src 'self'`, plus
+  `base-uri`/`form-action` `'none'`, `nosniff`, `no-referrer`): the JavaScript
+  and CSS moved to `web/app.js` and `web/style.css`.
+- **Quieter, pinned SearXNG.** The tracker-URL plugin, which downloaded rules
+  from `cdn.jsdelivr.net` and `clearurls.xyz` at every start, is off (also in
+  existing installations), and SearXNG is fixed to a tested version.
+- Measured whether a faster language than Python would help: the server adds
+  about 0.5 ms before the first word and forwards 5,000 chunks in 7 ms. All
+  the time goes to the model on the graphics card, so Python stays.
+
+### December 2026 – OpenKatzeAI
+
+**Model switching**
+- A model picker with each model's size, quantisation, context length and
+  abilities, and whether it is loaded and completely on the graphics card.
+- Switching unloads the previous model and loads the new one straight away.
+- Every conversation remembers its model; every answer shows which model wrote
+  it.
+- Regenerate with another model, a *Think* switch for reasoning models, and
+  recommended models with one-click download.
+
+**Chat**
+- Regenerate with versions, and edit earlier messages.
+- Automatic titles, pinning, renaming, export to Markdown and date groups.
+- Search across all messages.
+- Your own instructions, a reply-language setting and keyboard shortcuts.
+- Own Markdown renderer with tables, quotes and nested lists, and own
+  black-and-white syntax highlighting.
+
+**Files and autonomy**
+- PDF, Word and OpenDocument files as attachments and in the assigned folder,
+  converted to text on your own computer (own code for Word and OpenDocument,
+  `pdftotext` for PDF).
+- New `edit_file` and `search_files` actions.
+- Stop really ends running commands.
+- Three modes: Ask first, Autonomous and Fully free.
+
+**Web search**
+- Your own search engine (SearXNG), installed by `install.sh`, started and
+  stopped together with OpenKatzeAI, and used automatically.
+- No content filters, safe search off, and Bing removed.
+
+**Speed**
+- The model is loaded when the app opens.
+- The start of every request stays identical within a conversation, so Ollama
+  can reuse its work.
+- One request at a time on the graphics card.
+- Smoother drawing of long answers, and the time to the first word under every
+  answer.
+
+**Reliability**
+- The memory meter uses the model's real token count.
+- A warning when a model does not fit on the graphics card.
+- Saving is retried automatically, and the browser warns before you close the
+  page with something unsaved.
+- Huge command output no longer fills the memory, and broken or oversized
+  requests are refused cleanly.
+- The folder picker always uses the folder you typed.
+
+**Tools**
+- `./start.sh` starts in the background, without a terminal window, with
+  `--stop`, `--restart`, `--foreground`, `--check` and `--update`.
+- Backup and restore in Settings.
+- `./start.sh --check` gives clear results, improved after the first test on
+  real hardware.
+
+**Privacy and storage**
+- Conversations are stored as files on disk, and all writes are atomic.
+- Nothing is loaded from the internet by the page.
+- Stricter protection of the home network.
+- `.gitignore` keeps private data out of Git.
+
+**Design and project**
+- Everything is in English.
+- Plain black and white, with an own cat mascot.
+- GPL-3.0 licence.
+- Tests on GitHub for every change: 21 server tests, 12 Markdown tests and a
+  58-step browser test.
+
+### First version – *Lokale AI*
+
+- Local chat through Ollama, file actions in an assigned folder, web search,
+  memory, autonomous mode, automatic summarising, attachments and model
+  management, with a Dutch interface.

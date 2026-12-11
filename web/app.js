@@ -66,10 +66,18 @@ function oldSettings(){
   };
 }
 const settings = Object.assign(
-  {mode: "ask", lang: "auto", ctx: 16384, internet: true, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}},
+  {mode: "ask", lang: "auto", ctx: 0, internet: true, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}},
   load("okai.settings", null) || oldSettings());
 if(!MODES[settings.mode]) settings.mode = "ask";
-function saveSettings(){ store("okai.settings", settings); }
+// ctx 0 = automatic (fits the graphics card). Once, switch the old default (16K) to automatic.
+if(!load("okai.ctxAuto", false)){ if(Number(settings.ctx) === 16384) settings.ctx = 0; store("okai.ctxAuto", true); }
+let settingsCopyTimer = 0;
+function saveSettings(){
+  store("okai.settings", settings);
+  // A copy on disk, so the automatic backups include the settings too.
+  clearTimeout(settingsCopyTimer);
+  settingsCopyTimer = setTimeout(() => { if(TOKEN) api("/app/settings", {method: "POST", body: JSON.stringify(settings)}).catch(() => {}); }, 1500);
+}
 saveSettings();
 
 let current = null;            // the open conversation
@@ -330,14 +338,20 @@ function ctxLabel(n){ return n >= 1024 ? Math.round(n / 1024) + "K" : String(n);
 
 async function getInfo(name){
   if(!name) return null;
-  if(modelInfo[name]) return modelInfo[name];
+  if(modelInfo[name]){
+    // The model list was not there yet when this was first read: work out the automatic size now.
+    if(modelInfo[name].auto === undefined && models.length) modelInfo[name].auto = await autoCtx(name, modelInfo[name]);
+    return modelInfo[name];
+  }
   try{
     const r = await api("/api/show", {method: "POST", body: JSON.stringify({model: name})});
     const j = await r.json();
     let ctx = 0;
     for(const [k, v] of Object.entries(j.model_info || {})) if(k.endsWith(".context_length") && typeof v === "number") ctx = v;
     const d = j.details || {};
-    modelInfo[name] = {caps: Array.isArray(j.capabilities) ? j.capabilities : null, ctx, params: d.parameter_size || "", quant: d.quantization_level || ""};
+    modelInfo[name] = {caps: Array.isArray(j.capabilities) ? j.capabilities : null, ctx, params: d.parameter_size || "", quant: d.quantization_level || "",
+                       kvPerToken: kvBytesPerToken(j.model_info || {})};
+    modelInfo[name].auto = await autoCtx(name, modelInfo[name]);
   }catch{
     return {caps: null, ctx: 0, params: "", quant: ""};   // not cached: try again later
   }
@@ -350,8 +364,69 @@ function can(name, cap){
   return i.caps.includes(cap);
 }
 function numCtx(name = settings.model){
-  const max = modelInfo[name] && modelInfo[name].ctx;
-  return max ? Math.min(Number(settings.ctx), max) : Number(settings.ctx);
+  const info = modelInfo[name] || {};
+  const want = Number(settings.ctx) > 0 ? Number(settings.ctx) : (info.auto || AUTO_FALLBACK);
+  return info.ctx ? Math.min(want, info.ctx) : want;
+}
+
+/* Automatic conversation memory: as much as fits on the graphics card next to the model, so it never has to
+   run partly on the (much slower) processor. */
+const AUTO_FALLBACK = 16384;            // when the size of the graphics card is unknown
+const AUTO_MAX = 131072;                // more makes long conversations slow to read in
+let gpuCache = null;
+async function gpuMemory(){
+  if(!gpuCache) gpuCache = api("/app/gpu").then(r => r.json()).then(j => j.gpu).catch(() => null);
+  return gpuCache;
+}
+function kvBytesPerToken(mi){
+  // Memory for one more token of conversation: keys and values for every layer that remembers the whole
+  // conversation (KV cache in q8_0: ~1.07 bytes per number). Layers with a sliding window (Gemma) or linear
+  // attention (Qwen3-Next style) only keep a fixed amount, which fits in the safety margin.
+  const get = suffix => { for(const [k, v] of Object.entries(mi)) if(k.endsWith(suffix)) return v; return undefined; };
+  const num = v => Number(Array.isArray(v) ? v[0] : v) || 0;
+  const layers = num(get(".block_count"));
+  const heads = get(".attention.head_count"), kvHeads = get(".attention.head_count_kv");
+  const emb = num(get(".embedding_length"));
+  const keyLen = num(get(".attention.key_length")) || (emb && num(heads) ? emb / num(heads) : 0);
+  const valLen = num(get(".attention.value_length")) || keyLen;
+  if(!layers || !keyLen) return 0;
+  // Which layers keep everything: true = yes
+  let full = Array(layers).fill(true);
+  const swa = get(".attention.sliding_window_pattern"), interval = num(get(".full_attention_interval"));
+  if(Array.isArray(swa) && swa.length === layers) full = swa.map(x => !x);                  // one flag per layer: true = sliding
+  else if(num(swa) > 1) full = full.map((_, i) => (i + 1) % num(swa) === 0);                // period: every n-th layer is full
+  else if(interval > 1) full = full.map((_, i) => (i + 1) % interval === 0);
+  const perLayer = Array.isArray(kvHeads) && kvHeads.length === layers ? kvHeads.map(Number) : Array(layers).fill(num(kvHeads) || num(heads));
+  const count = perLayer.reduce((a, n, i) => a + (full[i] ? n : 0), 0);
+  return Math.round(count * (keyLen + valLen) * 1.07);
+}
+async function autoCtx(name, info){
+  const gpu = await gpuMemory();
+  const entry = models.find(m => m.name === name);
+  if(!entry || !entry.size) return undefined;                       // not known yet; try again later
+  if(!gpu || !info.kvPerToken) return AUTO_FALLBACK;
+  const ollama = loaded.reduce((a, m) => a + (m.size_vram || 0), 0);
+  const others = Math.max(0, gpu.used - ollama);                  // the desktop and other programs
+  const room = gpu.total * 0.95 - others - entry.size * 1.05 - 800e6;
+  let ctx = Math.floor(room / info.kvPerToken / 4096) * 4096;
+  const cap = load("okai.ctxCap", {})[name];                      // lowered once because it did not fit
+  if(cap) ctx = Math.min(ctx, cap);
+  return Math.max(4096, Math.min(ctx, AUTO_MAX, info.ctx || AUTO_MAX));
+}
+const refitted = new Set();
+async function refitIfNeeded(m, share){
+  // Automatic size was too optimistic (part of the model runs on the processor): halve it once and reload.
+  if(Number(settings.ctx) > 0 || refitted.has(m.name) || !modelInfo[m.name] || numCtx(m.name) <= 4096) return false;
+  refitted.add(m.name);
+  const caps = load("okai.ctxCap", {});
+  caps[m.name] = Math.max(4096, Math.floor(numCtx(m.name) / 2 / 4096) * 4096);
+  store("okai.ctxCap", caps);
+  modelInfo[m.name].auto = caps[m.name];
+  toast(`${shortName(m.name)} did not fit completely on the graphics card (${share}%). Trying again with a smaller automatic conversation memory (${Math.round(caps[m.name] / 1024)}K).`, 9000);
+  await api("/api/generate", {method: "POST", body: JSON.stringify({model: m.name, keep_alive: 0})}).catch(() => {});
+  loaded = loaded.filter(x => x.name !== m.name);
+  if(!busy) preload(m.name, true);
+  return true;
 }
 function thinkOn(name = settings.model){ return settings.think[name] !== false; }
 function isLoaded(name){ return loaded.some(m => m.name === name || m.model === name); }
@@ -366,6 +441,7 @@ function warnIfNotOnGpu(){
   for(const m of loaded){
     const share = gpuShare(m.name), key = m.name + "@" + (m.context_length || "");
     if(share === null || share >= 100 || warnedFit.has(key)) continue;
+    if(!busy && !refitted.has(m.name) && Number(settings.ctx) === 0 && modelInfo[m.name] && numCtx(m.name) > 4096){ refitIfNeeded(m, share); continue; }
     warnedFit.add(key);
     toast(`${shortName(m.name)} does not fit completely on the graphics card: ${share}% is on the card, the rest runs on the processor, which is much slower. Choose a smaller conversation memory in Settings, or a smaller model.`, 12000);
   }
@@ -1457,6 +1533,9 @@ async function openSettings(){
   closeMenu();
   $("#optLang").value = settings.lang;
   $("#optCtx").value = String(settings.ctx);
+  if(settings.model) await getInfo(settings.model);
+  $("#optCtx option[value='0']").textContent = "Automatic" + (settings.model && modelInfo[settings.model]
+    ? ` (${Math.round(numCtx(settings.model) / 1024)}K for ${shortName(settings.model)})` : " (fits your graphics card)");
   $("#optInstructions").value = settings.instructions;
   $("#optSearxng").value = settings.searxng;
   $("#optCmdNet").checked = !!settings.commandNetwork;
@@ -1464,6 +1543,8 @@ async function openSettings(){
   $("#memoryText").value = await loadMemory();
   $("#memoryStatus").textContent = "";
   $("#backupStatus").textContent = "";
+  $("#autoBackupStatus").textContent = "";
+  drawAutoBackups();
   api("/app/status").then(r => r.json()).then(st => {
     $("#searchStatus").innerHTML = {
       local: "Your own search engine (SearXNG) is running and is used for every web search.",
@@ -1552,6 +1633,8 @@ $("#pullName").onkeydown = e => { if(e.key === "Enter") download(); };
 $("#optLang").onchange = e => { settings.lang = e.target.value; saveSettings(); };
 $("#optCmdNet").onchange = e => { settings.commandNetwork = e.target.checked; saveSettings(); };
 $("#optCtx").onchange = e => { settings.ctx = Number(e.target.value); saveSettings(); drawMeter(); loaded = []; preload(settings.model); };
+// Changing the automatic size by hand: forget the "did not fit" corrections.
+$("#optCtx").addEventListener("change", () => { if(Number(settings.ctx) === 0){ store("okai.ctxCap", {}); refitted.clear(); } });
 let instrTimer;
 $("#optInstructions").oninput = e => {
   clearTimeout(instrTimer);
@@ -1582,6 +1665,62 @@ $("#backupBtn").onclick = async () => {
     $("#backupStatus").textContent = `Saved: ${data.conversations.length} conversation(s).`;
   }catch(e){ $("#backupStatus").textContent = "Failed: " + e.message; }
 };
+function applyBackupSettings(saved){
+  for(const k of Object.keys(settings)) if(k in saved && typeof saved[k] === typeof settings[k]) settings[k] = saved[k];
+  if(!MODES[settings.mode]) settings.mode = "ask";
+  saveSettings(); openSettings(); drawAll();
+}
+let backupDrawSeq = 0;
+async function drawAutoBackups(){
+  const list = $("#autoBackupList"), seq = ++backupDrawSeq;
+  try{
+    const items = (await (await api("/app/backups")).json()).backups;
+    if(seq !== backupDrawSeq) return;                 // a newer redraw is on its way
+    const rows = document.createDocumentFragment();
+    if(!items.length) rows.append(Object.assign(document.createElement("div"), {className: "explain",
+      textContent: "No automatic backup yet. The first one is made when there is something to save."}));
+    for(const b of items){
+      const row = document.createElement("div"); row.className = "bk";
+      row.innerHTML = `<span>${esc(b.created)} · ${Math.max(1, Math.round(b.size / 1024))} KB</span><button class="btn">Restore</button>`;
+      row.querySelector("button").onclick = async () => {
+        $("#autoBackupStatus").textContent = "Restoring…";
+        try{
+          const r = await (await api("/app/backups/restore", {method: "POST", body: JSON.stringify({name: b.name})})).json();
+          let msg = `Restored from ${b.created}: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged`
+            + (r.memory_lines ? `, ${r.memory_lines} memory line(s) added.` : ".");
+          if(r.settings && confirm("Also restore the settings from this backup (model, language, instructions, …)?")){
+            applyBackupSettings(r.settings); msg += " Settings restored.";
+          }
+          $("#autoBackupStatus").textContent = msg;
+          await loadIndex();
+        }catch(e){ $("#autoBackupStatus").textContent = "Failed: " + e.message; }
+      };
+      rows.appendChild(row);
+    }
+    list.replaceChildren(rows);
+  }catch(e){ if(seq === backupDrawSeq) list.textContent = ""; }
+}
+/* After an update: show the notes of the new version once (from CHANGELOG.md, read offline). */
+async function showWhatIsNew(){
+  try{
+    const v = await (await api("/app/version")).json();
+    $("#appVersion").textContent = v.version ? "version " + v.version : "";
+    const seen = load("okai.seenVersion", "");
+    store("okai.seenVersion", v.version);
+    if(!seen || !v.version || seen === v.version || !v.notes) return;     // first start, or nothing new
+    $("#newsTitle").textContent = `What is new in OpenKatzeAI ${v.version}`;
+    $("#newsBody").innerHTML = markdown(v.notes);
+    $("#newsDialog").showModal();
+  }catch{}
+}
+$("#autoBackupNow").onclick = async () => {
+  $("#autoBackupStatus").textContent = "Saving…";
+  try{
+    const r = await (await api("/app/backups/now", {method: "POST"})).json();
+    $("#autoBackupStatus").textContent = r.name ? "Saved ✓" : "Nothing to save yet.";
+    drawAutoBackups();
+  }catch(e){ $("#autoBackupStatus").textContent = "Failed: " + e.message; }
+};
 $("#restoreBtn").onclick = () => $("#restoreFile").click();
 $("#restoreFile").onchange = async e => {
   const f = e.target.files[0]; e.target.value = "";
@@ -1593,10 +1732,7 @@ $("#restoreFile").onchange = async e => {
     let msg = `Restored: ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged`
       + (r.memory_lines ? `, ${r.memory_lines} memory line(s) added.` : ".");
     if(data.settings && typeof data.settings === "object" && confirm("Also restore the settings from this backup (model, language, instructions, …)?")){
-      for(const k of Object.keys(settings)) if(k in data.settings && typeof data.settings[k] === typeof settings[k]) settings[k] = data.settings[k];
-      if(!MODES[settings.mode]) settings.mode = "ask";
-      saveSettings(); msg += " Settings restored.";
-      openSettings(); drawAll();
+      applyBackupSettings(data.settings); msg += " Settings restored.";
     }
     $("#backupStatus").textContent = msg;
     await loadIndex();
@@ -1747,6 +1883,7 @@ document.addEventListener("keydown", e => {
   await loadIndex();
   await loadModels();
   await refreshLoaded();
+  showWhatIsNew();
   if(!models.length && !status.text().startsWith("Error:")) openSettings();
   else warmUp();     // so the first answer does not have to wait for loading
   $("#input").focus();

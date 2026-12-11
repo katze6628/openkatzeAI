@@ -216,3 +216,6 @@ body.dragging #drop{display:flex}
 .stopped{max-width:520px;margin:15vh auto;padding:0 20px;text-align:center}
 .stopped img{width:64px;height:64px}
 .netlist{max-height:260px;overflow:auto;font-size:13px;white-space:pre-wrap;border:1px solid var(--border);border-radius:8px;padding:8px;margin:8px 0 0}
+.backuplist{margin-top:6px}
+.backuplist .bk{display:flex;align-items:center;gap:10px;padding:5px 0;border-bottom:1px solid var(--border);font-size:14px}
+.backuplist .bk span{flex:1}

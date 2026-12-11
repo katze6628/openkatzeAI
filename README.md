@@ -45,11 +45,12 @@ loaded from the internet.
 15. [Troubleshooting](#troubleshooting)
 16. [How it works](#how-it-works)
 17. [Running the tests](#running-the-tests)
-18. [Project principles](#project-principles)
-19. [Roadmap](#roadmap)
-20. [Changelog](#changelog)
-21. [Licences of everything it uses](#licences-of-everything-it-uses)
-22. [License](#license)
+18. [Making a release](#making-a-release)
+19. [Project principles](#project-principles)
+20. [Roadmap](#roadmap)
+21. [Changelog](#changelog)
+22. [Licences of everything it uses](#licences-of-everything-it-uses)
+23. [License](#license)
 
 ---
 
@@ -148,7 +149,9 @@ From a terminal in the project folder:
 | `./start.sh --restart` | Stop and start again, for example after an update |
 | `./start.sh --foreground` | Run in the terminal and show its messages (`Ctrl+C` stops) |
 | `./start.sh --check` | Check that everything works and explain what to fix (see [Troubleshooting](#troubleshooting)) |
-| `./start.sh --update` | Download the newest version from GitHub and restart (see [Updating](#updating)) |
+| `./start.sh --update` | Install the newest release from GitHub and restart (see [Updating](#updating)) |
+| `./start.sh --rollback` | Go back to the version you had before the last update |
+| `./start.sh --version` | Show which version you have |
 
 OpenKatzeAI uses almost no memory while you are not chatting, so you can leave
 it running. Its log is kept in `~/.local/state/openkatzeai/server.log`.
@@ -210,9 +213,14 @@ the top, and the chat itself.
   button, and a field to download any other model.
 - **Reply language**: the same as your message, or always English, Dutch,
   German, French or Spanish.
-- **Conversation memory**: 8K to 64K. More lets the model see longer
-  conversations, but is slower and uses more video memory. It is
-  automatically capped at what the model supports.
+- **Conversation memory**: *Automatic* (the default) or 8K to 64K. Automatic
+  uses as much as fits on your graphics card next to the model, so the model
+  never has to run partly on the much slower processor. It looks at the
+  card's free memory, the size of the model and how much memory each token of
+  conversation needs, and shows the result, for example *Automatic (36K for
+  Qwen3.8 27B)*. If a model still ends up partly on the processor, the size is
+  halved once and the model is loaded again. A fixed size that you choose is
+  always used as it is. Everything is capped at what the model supports.
 - **Your instructions**: tell the model who you are and how it should behave.
   These are added to every conversation and take priority over everything
   else.
@@ -242,8 +250,10 @@ conversation so far.
 
 **Does it fit on the graphics card?** After loading, OpenKatzeAI checks how much
 of the model is in video memory. If part of it has to run on the processor,
-which is many times slower, the dot becomes half filled and you get a warning
-with what to do: choose a smaller conversation memory or a smaller model.
+which is many times slower, the dot becomes half filled. With *Automatic*
+conversation memory OpenKatzeAI first tries a smaller size by itself; otherwise
+you get a warning with what to do: choose a smaller conversation memory or a
+smaller model.
 
 **Recommended models for a 24 GB card** (Settings → Recommended models,
 one-click download). All are released under the free **Apache 2.0** licence.
@@ -377,6 +387,10 @@ Everything is stored as ordinary files that you can open, copy and back up:
 | Logs | `~/.local/state/openkatzeai/` (`server.log`, `searxng.log`) |
 | Network activity | `~/.local/state/openkatzeai/network.log` (one line per connection) |
 | Sign-in secret | `~/.local/state/openkatzeai/secret` and `launch-url` (delete `secret` to sign out every browser) |
+| Automatic daily backups (last 7) | `~/.local/state/openkatzeai/backups/auto-<date>.json.gz` |
+| Previous version of each conversation | `conversations/.<id>.json.bak` |
+| A copy of your settings (for the automatic backups) | `~/.local/state/openkatzeai/settings.json` |
+| The version before the last update (for `--rollback`) | `~/.local/state/openkatzeai/previous-version` |
 | Backups made before an update | `~/.local/state/openkatzeai/backup-before-update-<date>.tar.gz` |
 
 Only you can read these files (other users of the computer cannot). Both
@@ -394,15 +408,40 @@ missing, replaces a conversation only when the one in the backup is newer, adds
 memory lines that are missing, and asks whether you also want the settings back.
 It never deletes anything, so restoring is always safe.
 
+**Automatic backups.** Once a day, OpenKatzeAI also saves all conversations,
+the memory and your settings by itself, in
+`~/.local/state/openkatzeai/backups/` (only you can read them). The last 7 are
+kept. *Settings → Backup* lists them with a **Restore** button (same safe
+merge as above) and has **Make one now**. They are on the same disk as your
+conversations, so for a broken disk you still need *Download a backup* on a USB
+stick now and then.
+
+**A previous version of every conversation.** Each time a conversation is
+saved, the version before it is kept as `conversations/.<id>.json.bak`. If a
+conversation file is ever damaged or missing, it is read from that previous
+version instead.
+
 ## Updating
 
 ```bash
 ./start.sh --update
 ```
 
-This downloads the newest version from GitHub and restarts OpenKatzeAI when it
-was running. Your conversations, memory and settings are not touched. The
-command shows what changed.
+This installs the newest **release** from GitHub and restarts OpenKatzeAI when
+it was running. A release is a version that was tested as a whole and given a
+number, such as `v1.0.0` (see [CHANGELOG.md](CHANGELOG.md)). Your
+conversations, memory and settings are not touched. The command shows what
+changed, and the app shows the notes of the new version once.
+
+| Command | What it does |
+|---|---|
+| `./start.sh --update` | The newest release (until the first release exists: the newest version) |
+| `./start.sh --rollback` | Back to the version you had before the last update. Run it again to return. |
+| `./start.sh --update --latest` | The newest development version: the latest changes, less tested |
+| `./start.sh --version` | Which version you have, for example `1.0.0 (v1.0.0)` |
+
+- **It never goes back in time by itself.** If you follow the development
+  version, `--update` keeps it until a newer release exists.
 
 - **The first time**, when your folder is a plain copy instead of a `git`
   copy, the command turns it into one. Before that, it saves a copy of the
@@ -467,8 +506,9 @@ What you can do yourself:
 
 - **Think off** gives much faster answers with reasoning models, which is fine
   for simple questions.
-- **A smaller conversation memory** (Settings) makes reading faster and leaves
-  more room on the graphics card. 16K is a good default.
+- **Automatic conversation memory** (Settings, the default) keeps the model
+  completely on the graphics card. A smaller fixed size makes reading long
+  conversations faster.
 - **A model that fits completely on the graphics card** is many times faster
   than one that partly runs on the processor. The dot next to the model name
   and `./start.sh --check` tell you.
@@ -576,6 +616,10 @@ The server's endpoints, for the curious:
 | `GET/POST/DELETE /app/conversation/<id>` | Read, save or delete one conversation |
 | `GET /app/backup` · `POST /app/restore` | Download or restore a backup |
 | `GET /app/status` | Whether your own search engine is running |
+| `GET /app/version` | The version and its notes from CHANGELOG.md |
+| `GET /app/gpu` | Total and used video memory (for the automatic conversation memory) |
+| `GET /app/backups` · `POST /app/backups/now` · `POST /app/backups/restore` | List, make or restore automatic backups |
+| `POST /app/settings` | Keep a copy of the settings for the automatic backups |
 | `POST /app/extract` | Convert an attached PDF, Word or OpenDocument file to text |
 
 ## Running the tests
@@ -597,10 +641,19 @@ python3 tests/e2e_test.py
 THROTTLE=6 python3 tests/e2e_test.py
 ```
 
+`python3 -m unittest discover -s tests` also runs `tests/test_update.py`: it
+builds a local stand-in for GitHub with releases and runs the real
+`./start.sh --update`, `--update --latest`, `--rollback` and `--version`
+against it (newest release, version order 1.10 > 1.9, no going back in time,
+rollback and back, a plain downloaded folder, your own changes are never
+overwritten).
+
 The tests also run automatically on GitHub for every change (the green check or
 red cross next to each commit). The server unit tests include the sandbox (only the folder is writable, home is
 hidden, the system is read-only, no network, Stop kills it) when bubblewrap is
-installed. The browser test walks through 86 steps: security checks (sign-in
+installed, the automatic backups (private, once a day, the newest 7, restore)
+and the previous version of a damaged conversation. The browser test walks
+through 101 steps: security checks (sign-in
 link, token, no cookies, a browser that is not signed in, private file
 permissions), moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
@@ -614,6 +667,21 @@ slowly, the sandbox notice, the extra approval after web content, the Fully
 free confirmation, the network activity list, recovering from an action that
 was cut off (writing the file in parts), and stopping OpenKatzeAI with its
 button.
+
+## Making a release
+
+For the maintainer. A release is what `./start.sh --update` installs.
+
+1. Put the new number in `VERSION` (for example `1.1.0`) and add a
+   `## 1.1.0 – <date>` section at the top of `CHANGELOG.md`. The app shows that
+   section after the update.
+2. Merge into `main` and check that the tests on GitHub are green.
+3. Create the tag on that commit of `main`: on GitHub *Releases → Draft a new
+   release → Choose a tag → v1.1.0*, with the changelog section as text. Tags
+   must be on `main`.
+
+Numbers: the last one for fixes (1.0.1), the middle one for new features
+(1.1.0), the first one for big changes (2.0.0).
 
 ## Project principles
 
@@ -637,144 +705,8 @@ known limitations and the security and privacy risks are described in
 
 ## Changelog
 
-### December 2026 – Fixes and licence check
-
-- **Security fix: no more sign-in cookie.** Browsers send a cookie for
-  `127.0.0.1` to *every* port. So any other web server on this computer (for
-  example one started by another user) could have received it when you
-  opened it, and used OpenKatzeAI. Sign-in now works without cookies: the
-  private link ends in `#launch=<key>` (the part after `#` is never sent over
-  the network). The page trades that key for the secret (`POST /app/session`)
-  and keeps it in its own browser storage, which only this exact address and
-  port can read. A bookmark keeps working; a browser that is not signed in
-  sees "open it with its icon".
-- **Redirects are now listed in Network activity.** When a website sends the
-  model on to another address, that address is listed too.
-- Checked the code with ruff (Python), ESLint (JavaScript, run once from a
-  temporary folder; not a dependency) and shellcheck: no undefined names or
-  unreachable code. An unused import in a test was removed.
-- **Licence check.** See [Licences of everything it uses](#licences-of-everything-it-uses).
-
-### December 2026 – Long files
-
-- **Cut-off actions no longer stop the answer.** When a model writes a file
-  that is too long for one step, Ollama reports
-  `invalid tool call arguments … unexpected end of JSON input`. OpenKatzeAI now
-  tells the model what happened and it writes the file again in parts (at
-  most twice per answer; after that a clear explanation is shown).
-- **`write_file` can append** (`append: true`), so long files are written in
-  parts of about 150 lines. The step is shown as *Adds to …*, and the
-  permission question says *May I add this to the file?*
-- **The model knows about the sandbox.** It is told that commands have no
-  network (so they cannot reach Ollama either) and that this is a limit of the
-  sandbox, not of the computer, so it no longer concludes that "Ollama is not
-  installed".
-
-### December 2026 – Security round
-
-- **Sign-in for you only.** The icon opens a private link that signs in your
-  browser (first with a cookie; replaced by browser storage in the next
-  round, see above). Other users of the computer get a page that says to use
-  the icon.
-  The secret survives restarts, so "Invalid token" after a restart is gone.
-- **Private files.** Conversations, memory, the secret, logs and the SearXNG
-  settings are readable only by you; older files are fixed at start.
-- **Sandbox for commands** in *Ask first* and *Autonomous* (bubblewrap): only
-  the chosen folder is writable, home is hidden, the system is read-only, no
-  internet unless you allow it in Settings. *Fully free* has no sandbox, now
-  asks for confirmation, and explains the risk.
-- **Protection against hidden instructions in web pages.** Web content is
-  marked as untrusted, the model is told to never follow orders from tool
-  output, and after web content *Autonomous* asks before writing, commands and
-  memories (*Ask first* also asks before memories).
-- **Network activity** in Settings: every outgoing connection, with time,
-  reason and destination, stored privately; can be cleared.
-- **Stop OpenKatzeAI** button in the sidebar: saves, frees the graphics card,
-  stops commands, SearXNG and the server.
-- **Strict Content-Security-Policy** (`script-src 'self'`, plus
-  `base-uri`/`form-action` `'none'`, `nosniff`, `no-referrer`): the JavaScript
-  and CSS moved to `web/app.js` and `web/style.css`.
-- **Quieter, pinned SearXNG.** The tracker-URL plugin, which downloaded rules
-  from `cdn.jsdelivr.net` and `clearurls.xyz` at every start, is off (also in
-  existing installations), and SearXNG is fixed to a tested version.
-- Measured whether a faster language than Python would help: the server adds
-  about 0.5 ms before the first word and forwards 5,000 chunks in 7 ms. All
-  the time goes to the model on the graphics card, so Python stays.
-
-### December 2026 – OpenKatzeAI
-
-**Model switching**
-- A model picker with each model's size, quantisation, context length and
-  abilities, and whether it is loaded and completely on the graphics card.
-- Switching unloads the previous model and loads the new one straight away.
-- Every conversation remembers its model; every answer shows which model wrote
-  it.
-- Regenerate with another model, a *Think* switch for reasoning models, and
-  recommended models with one-click download.
-
-**Chat**
-- Regenerate with versions, and edit earlier messages.
-- Automatic titles, pinning, renaming, export to Markdown and date groups.
-- Search across all messages.
-- Your own instructions, a reply-language setting and keyboard shortcuts.
-- Own Markdown renderer with tables, quotes and nested lists, and own
-  black-and-white syntax highlighting.
-
-**Files and autonomy**
-- PDF, Word and OpenDocument files as attachments and in the assigned folder,
-  converted to text on your own computer (own code for Word and OpenDocument,
-  `pdftotext` for PDF).
-- New `edit_file` and `search_files` actions.
-- Stop really ends running commands.
-- Three modes: Ask first, Autonomous and Fully free.
-
-**Web search**
-- Your own search engine (SearXNG), installed by `install.sh`, started and
-  stopped together with OpenKatzeAI, and used automatically.
-- No content filters, safe search off, and Bing removed.
-
-**Speed**
-- The model is loaded when the app opens.
-- The start of every request stays identical within a conversation, so Ollama
-  can reuse its work.
-- One request at a time on the graphics card.
-- Smoother drawing of long answers, and the time to the first word under every
-  answer.
-
-**Reliability**
-- The memory meter uses the model's real token count.
-- A warning when a model does not fit on the graphics card.
-- Saving is retried automatically, and the browser warns before you close the
-  page with something unsaved.
-- Huge command output no longer fills the memory, and broken or oversized
-  requests are refused cleanly.
-- The folder picker always uses the folder you typed.
-
-**Tools**
-- `./start.sh` starts in the background, without a terminal window, with
-  `--stop`, `--restart`, `--foreground`, `--check` and `--update`.
-- Backup and restore in Settings.
-- `./start.sh --check` gives clear results, improved after the first test on
-  real hardware.
-
-**Privacy and storage**
-- Conversations are stored as files on disk, and all writes are atomic.
-- Nothing is loaded from the internet by the page.
-- Stricter protection of the home network.
-- `.gitignore` keeps private data out of Git.
-
-**Design and project**
-- Everything is in English.
-- Plain black and white, with an own cat mascot.
-- GPL-3.0 licence.
-- Tests on GitHub for every change: 21 server tests, 12 Markdown tests and a
-  58-step browser test.
-
-### First version – *Lokale AI*
-
-- Local chat through Ollama, file actions in an assigned folder, web search,
-  memory, autonomous mode, automatic summarising, attachments and model
-  management, with a Dutch interface.
+All changes, per version, are in [CHANGELOG.md](CHANGELOG.md). The app shows
+the notes of a new version once, after an update.
 
 ## Licences of everything it uses
 
