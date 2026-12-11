@@ -98,13 +98,24 @@ firmware and group access only become active after a restart.
 
 ## Starting and stopping
 
-- Click **OpenKatzeAI** in your applications menu or on your desktop, **or**
-- run `./start.sh` in the project folder.
+Click **OpenKatzeAI** in your applications menu or on your desktop. OpenKatzeAI
+starts quietly in the background and the chat opens in your browser at
+<http://127.0.0.1:3210>. There is no terminal window to keep open. Clicking the
+icon again simply opens the chat again.
 
-The chat opens in your browser at <http://127.0.0.1:3210>. Keep the terminal
-window open while you use it. Close it, or press `Ctrl+C`, to stop.
+From a terminal in the project folder:
 
-Want a different port? Start it with `OPENKATZEAI_PORT=4000 ./start.sh`.
+| Command | What it does |
+|---|---|
+| `./start.sh` | Start (when needed) and open the chat |
+| `./start.sh --stop` | Stop OpenKatzeAI |
+| `./start.sh --restart` | Stop and start again, for example after an update |
+| `./start.sh --foreground` | Run in the terminal and show its messages (`Ctrl+C` stops) |
+
+OpenKatzeAI uses almost no memory while you are not chatting, so you can leave
+it running. Its log is kept in `~/.local/state/openkatzeai/server.log`.
+
+Want a different port? Use `OPENKATZEAI_PORT=4000 ./start.sh`.
 
 ## Using it
 
@@ -115,12 +126,12 @@ the top, and the chat itself.
 
 | Control | What it does |
 |---|---|
-| **Model name ▾** | Choose which AI model answers. The dot shows its state: filled = loaded and ready, pulsing = loading, empty = not loaded yet. |
+| **Model name ▾** | Choose which AI model answers. The dot shows its state: filled = loaded and completely on the graphics card, half filled = loaded but partly running on the processor (slow), pulsing = loading, empty = not loaded yet. |
 | **Think** | Only shown for models that can reason before answering. On = better answers, a bit slower. Off = faster. Remembered per model. |
 | **Folder** | Let the model work with files in a folder you choose. |
 | **Web** | Let the model search the web when it needs current information. Filled = on. |
 | **Ask first / Autonomous / Fully free** | How much the model may do on its own (see [Working with your files](#working-with-your-files)). |
-| **Memory 12%** | How full the model's working memory is for this conversation. At 75 % the older part is summarised automatically so you can keep going. Click it to summarise now. |
+| **Memory 12%** | How full the model's working memory is for this conversation, using the model's own count of the conversation (hover to see the exact numbers). At 75 % the older part is summarised automatically so you can keep going. Click it to summarise now. |
 
 **Writing and reading**
 
@@ -183,6 +194,11 @@ then:
 
 You can switch in the middle of a conversation. The new model sees the whole
 conversation so far.
+
+**Does it fit on the graphics card?** After loading, OpenKatzeAI checks how much
+of the model is in video memory. If part of it has to run on the processor,
+which is many times slower, the dot becomes half filled and you get a warning
+with what to do: choose a smaller conversation memory or a smaller model.
 
 **Recommended models for a 24 GB card** (Settings → Recommended models,
 one-click download). All are released under the free **Apache 2.0** licence.
@@ -297,12 +313,14 @@ The first version of this project had a Dutch interface and was called
 | Problem | What to do |
 |---|---|
 | "Ollama is not running" | Start again via the icon, or run `sudo systemctl restart ollama`. |
-| Is the graphics card used? | Ask a question, then run `ollama ps`. It should say **100% GPU**. If it says CPU, restart the computer after installation and check with `groups` that you are in `render` and `video`. |
+| Is the graphics card used? | Look at the dot next to the model name: filled means completely on the graphics card. You can also run `ollama ps`; it should say **100% GPU**. If it says CPU, restart the computer after installation and check with `groups` that you are in `render` and `video`. |
+| "does not fit completely on the graphics card" | Choose a smaller *Conversation memory* in Settings, or a smaller model. |
 | Slow, or the model will not load | Choose a smaller *Conversation memory* in Settings (for example 8K), or a smaller model. |
 | "This model cannot use files, the web or memory" | That model has no tool support. It still answers from its own knowledge. Choose a model marked *tools* for files and web search. |
 | Images cannot be added | Choose a model marked *images*. |
 | Web search does not work | Run `python3 server.py --test-search your question` to see which search engines respond. |
-| Port 3210 is already in use | OpenKatzeAI is probably already running; open <http://127.0.0.1:3210>. Or start it on another port: `OPENKATZEAI_PORT=4000 ./start.sh`. |
+| "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look in `~/.local/state/openkatzeai/server.log`. |
+| The page says "Invalid token" | OpenKatzeAI was restarted. Reload the page. |
 | Ollama's log | `journalctl -u ollama -e` |
 
 ## How it works
@@ -324,7 +342,7 @@ The first version of this project had a Dutch interface and was called
 | `web/index.html` | The complete interface in one file: HTML, CSS and JavaScript, including its own Markdown renderer and syntax highlighter. No libraries. |
 | `web/icon.svg` | The icon (black and white, adapts to dark mode). |
 | `install.sh` | One-time installation. |
-| `start.sh` | Starts Ollama if needed, then the server. |
+| `start.sh` | Starts Ollama if needed, then the server in the background, and opens the browser. Also stops and restarts it. |
 | `tests/` | Automated tests (see below). |
 
 The server's endpoints, for the curious:
@@ -355,7 +373,7 @@ node tests/markdown_test.js
 python3 tests/e2e_test.py
 ```
 
-The browser test walks through 48 steps: security checks, moving old data,
+The browser test walks through 52 steps: security checks, moving old data,
 the model picker, loading and unloading models, thinking on/off, answers with
 tables and code, titles, regenerating and versions, regenerating with another
 model, editing, file actions with permission prompts, all three modes,
@@ -401,8 +419,13 @@ screen.
   the home network.
 - **Scripts**: `install.sh` and `start.sh` in English, new shortcut name, one
   model on the graphics card at a time.
-- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 48-step
+- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 52-step
   browser test.
+- **Basics made more reliable**: the memory meter uses the model's real token
+  count; a warning when a model does not fit on the graphics card; no
+  terminal window (start, stop and restart from the icon or `start.sh`); the
+  folder picker always uses the folder you typed and tells you when it does
+  not exist.
 
 ### Initial version (*Lokale AI*)
 
