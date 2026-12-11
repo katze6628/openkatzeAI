@@ -269,6 +269,19 @@ try:
         page.wait_for_selector(".turnbar", timeout=5000)
         check("stop button stops streaming", page.inner_text("#status") == "Stopped")
 
+        # A file too long for one step: Ollama reports a cut-off action; the app recovers and the model writes in parts
+        page.click("#modeBtn"); page.click("#popup .item:has-text('Fully free')")
+        if page.is_visible("#freeDialog"): page.click("#freeYes")
+        errors_before = page.locator(".msg .error").count()
+        page.fill("#input", "write a big file please")
+        page.keyboard.press("Enter")
+        page.wait_for_selector("text=Done in two parts.", timeout=15000)
+        check("cut-off action is recovered instead of an error", page.locator(".msg .error").count() == errors_before
+              and "cut off" in page.inner_text("#column"), page.inner_text("#column")[-400:])
+        check("the file is written in two parts (append)", open(os.path.join(WORK, "big.py")).read() == "part one\npart two\n")
+        check("the append step is labelled 'Adds to'", "Adds to big.py" in page.inner_text("#column"))
+        page.click("#modeBtn"); page.click("#popup .item:has-text('Ask first')")
+
         # Ask first: a command shows that it runs in the sandbox
         page.fill("#input", "delete it again")
         page.keyboard.press("Enter")

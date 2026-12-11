@@ -438,3 +438,19 @@ class Access(unittest.TestCase):
         path = os.path.join(os.path.dirname(s.STATE_DIR), "c.json")
         s.safe_write(path, "{}", private=True)
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+
+class WriteInParts(unittest.TestCase):
+    def test_append_adds_to_the_end(self):
+        d = tempfile.mkdtemp()
+        try:
+            s.tool_write_file(d, {"path": "a.py", "content": "one\n"})
+            out = s.tool_write_file(d, {"path": "a.py", "content": "two\n", "append": True})
+            self.assertIn("Added", out)
+            self.assertEqual(open(os.path.join(d, "a.py")).read(), "one\ntwo\n")
+            s.tool_write_file(d, {"path": "b.py", "content": "new\n", "append": True})   # no file yet: created
+            self.assertEqual(open(os.path.join(d, "b.py")).read(), "new\n")
+            s.tool_write_file(d, {"path": "a.py", "content": "replaced\n"})
+            self.assertEqual(open(os.path.join(d, "a.py")).read(), "replaced\n")
+        finally:
+            shutil.rmtree(d)

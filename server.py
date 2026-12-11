@@ -441,6 +441,12 @@ def tool_write_file(base, args):
         content = json.dumps(content, ensure_ascii=False, indent=2)
     existed = os.path.exists(target)
     os.makedirs(os.path.dirname(target), exist_ok=True)
+    if args.get("append") is True and existed:
+        # Long files are written in parts: the first with write_file, the rest with append.
+        with open(target, encoding="utf-8", errors="replace") as f:
+            before = f.read()
+        safe_write(target, before + content)
+        return f"Added {len(content)} characters to {path} (now {len(before) + len(content)} characters)"
     safe_write(target, content)
     return f"{'Overwritten' if existed else 'Created'}: {path} ({len(content)} characters)"
 
