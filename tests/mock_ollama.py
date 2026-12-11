@@ -14,10 +14,13 @@ QWEN = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
 MODELS = {
     QWEN: {"size": 16_600_000_000, "caps": ["completion", "tools", "thinking", "vision"], "ctx": 262144, "params": "27.8B", "quant": "Q4_K_M",
            "info": {"x.block_count": 64, "x.attention.head_count": 24, "x.attention.head_count_kv": 4,
-                    "x.attention.key_length": 256, "x.attention.value_length": 256, "x.embedding_length": 5120}},
+                    "x.attention.key_length": 256, "x.attention.value_length": 256, "x.embedding_length": 5120,
+                    "general.license": "apache-2.0"}},
     # gemma4:12b pretends not to fit completely on the graphics card (70 % in video memory)
-    "gemma4:12b": {"size": 8_000_000_000, "caps": ["completion", "tools", "vision"], "ctx": 262144, "params": "12B", "quant": "Q4_K_M", "vram": 0.7},
-    "tiny:1b": {"size": 1_000_000_000, "caps": ["completion"], "ctx": 8192, "params": "1B", "quant": "Q8_0"},
+    "gemma4:12b": {"size": 8_000_000_000, "caps": ["completion", "tools", "vision"], "ctx": 262144, "params": "12B", "quant": "Q4_K_M", "vram": 0.7,
+                   "license": "                                 Apache License\n                           Version 2.0, January 2004"},
+    "tiny:1b": {"size": 1_000_000_000, "caps": ["completion"], "ctx": 8192, "params": "1B", "quant": "Q8_0",
+                "license": "LLAMA 3.2 COMMUNITY LICENSE AGREEMENT\nLlama 3.2 Version Release Date: September 25, 2024"},
 }
 LOADED = {}   # name -> num_ctx
 VERSION = __import__("os").environ.get("MOCK_OLLAMA_VERSION", "0.40.19")
@@ -90,7 +93,8 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/show":
             m = MODELS.get(name)
             if not m: return self._send(404, {"error": f"model '{name}' not found"})
-            return self._send(200, {"capabilities": m["caps"], "details": {"parameter_size": m["params"], "quantization_level": m["quant"]},
+            return self._send(200, {"capabilities": m["caps"], "license": m.get("license", ""),
+                                    "details": {"parameter_size": m["params"], "quantization_level": m["quant"]},
                                     "model_info": dict({"general.architecture": "x", "x.context_length": m["ctx"]}, **m.get("info", {}))})
         if self.path == "/api/generate":
             if b.get("keep_alive") == 0:

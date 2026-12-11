@@ -667,42 +667,77 @@ NO_INTERNET = ("No internet connection (or the website does not respond). Answer
                "already know and say that you could not check it online.")
 
 
+# Characters that are invisible on screen but are read by a model: zero-width characters, direction
+# changes and "tag" characters (U+E0000...), which can hide whole instructions ("ASCII smuggling").
+INVISIBLE = re.compile("[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\U000e0000-\U000e007f]")
+
+
+def strip_invisible(text):
+    return INVISIBLE.sub("", text or "")
+
+
+HIDING_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*(hidden|collapse)|font-size\s*:\s*0(\.0*)?\s*(px|pt|em|rem|%)?\s*(;|$)"
+                          r"|opacity\s*:\s*0(\.0*)?\s*(;|$)", re.I)
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
 class TextExtractor(HTMLParser):
-    """Pulls readable text out of an HTML page."""
-    SKIP = {"script", "style", "noscript", "svg", "head", "nav", "footer", "form", "iframe"}
+    """Pulls the readable text out of an HTML page: what a visitor actually sees. Text that is hidden from
+    visitors (and only there for machines) is left out, because web pages use it to slip instructions to
+    AI models ("prompt injection")."""
+    SKIP = {"script", "style", "noscript", "svg", "head", "nav", "footer", "form", "iframe", "template", "object"}
     BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "pre"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.depth = 0
+        self.stack = []          # open elements: (tag, hides its content)
         self.parts = []
         self.title = ""
+        self.hidden_text = 0     # pieces of hidden text that were left out
         self._in_title = False
+
+    @staticmethod
+    def hides(tag, attrs):
+        a = {k.lower(): (v or "") for k, v in attrs}
+        return (tag in TextExtractor.SKIP or "hidden" in a or a.get("aria-hidden", "").lower() == "true"
+                or bool(HIDING_STYLE.search(a.get("style", ""))) or (tag == "input" and a.get("type") == "hidden"))
+
+    def hidden(self):
+        return any(h for _, h in self.stack)
 
     def handle_starttag(self, tag, attrs):
         if tag == "title":
             self._in_title = True
-        if tag in self.SKIP:
-            self.depth += 1
-        elif tag in self.BLOCK:
+        if tag in self.BLOCK and not self.hidden():
+            self.parts.append("\n")
+        if tag not in VOID:
+            self.stack.append((tag, self.hides(tag, attrs)))
+
+    def handle_startendtag(self, tag, attrs):
+        if tag in self.BLOCK and not self.hidden():
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
         if tag == "title":
             self._in_title = False
-        if tag in self.SKIP and self.depth:
-            self.depth -= 1
-        elif tag in self.BLOCK:
+        if any(t == tag for t, _ in self.stack):              # close it (and anything left open inside it)
+            while self.stack:
+                if self.stack.pop()[0] == tag:
+                    break
+        if tag in self.BLOCK and not self.hidden():
             self.parts.append("\n")
 
     def handle_data(self, data):
         if self._in_title:
             self.title += data
-        if not self.depth:
+            return
+        if not self.hidden():
             self.parts.append(data)
+        elif data.strip() and not any(t in ("script", "style", "head", "svg") for t, _ in self.stack):
+            self.hidden_text += 1
 
     def text(self):
-        t = "".join(self.parts)
+        t = strip_invisible("".join(self.parts))
         t = re.sub(r"[ \t\r\f\v]+", " ", t)
         t = re.sub(r"\n\s*\n+", "\n\n", t)
         return t.strip()
@@ -853,7 +888,7 @@ def search(query, address):
     entered in Settings. Scraping public search pages broke too often, so that is no longer done."""
     if not address:
         raise ToolError(NO_SEARCH)
-    return [r for r in search_searxng(query, address) if str(r[1]).startswith("http")]
+    return [(strip_invisible(t), u, strip_invisible(c)) for t, u, c in search_searxng(query, address) if str(u).startswith("http")]
 
 
 def tool_web_search(_, args):
@@ -884,10 +919,14 @@ def tool_fetch_url(_, args):
     if "html" in kind:
         p = TextExtractor()
         p.feed(content)
-        title = p.title.strip()
+        title = strip_invisible(p.title).strip()
         content = (f"Title: {title}\n\n" if title else "") + p.text()
+        if p.hidden_text:
+            content += "\n\n[Text that is hidden from visitors of this page was left out.]"
     elif not (kind.startswith("text/") or "json" in kind or "xml" in kind):
         return f"This is not a text page ({kind}) and cannot be read."
+    else:
+        content = strip_invisible(content)
     if len(content) > MAX_PAGE:
         content = content[:MAX_PAGE] + "\n\n[Page shortened.]"
     return UNTRUSTED + f"Content of {url}:\n\n{content}"
@@ -1286,16 +1325,47 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            n = 0
-        if n < 0 or n > MAX_BODY:
+            raise ToolError("Invalid Content-Length.")
+        if n < 0:
+            raise ToolError("Invalid Content-Length.")
+        if n > MAX_BODY:
             raise ToolError(f"The request is too large (more than {human_size(MAX_BODY)}).")
         data = b""
         while len(data) < n:                     # a slow client may send the body in parts
             chunk = self.rfile.read(n - len(data))
-            if not chunk:
-                break
+            if not chunk:                        # the client hung up half way: never act on half a request
+                raise ToolError("The request was not received completely.")
             data += chunk
         return data
+
+    def _safely(self, handler):
+        """Every request goes through here: a mistake in a request (or in OpenKatzeAI) gives a clear error
+        answer instead of a dropped connection, and the server keeps running."""
+        try:
+            handler()
+        except ToolError as e:
+            self._try_error(413 if "too large" in str(e) else 400, str(e))
+        except (BrokenPipeError, ConnectionResetError):
+            pass                                 # the browser went away; nothing to answer
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self._try_error(500, f"Internal error: {type(e).__name__}. Details are in OpenKatzeAI's log.")
+
+    def _try_error(self, code, message):
+        try:
+            self._json(code, {"error": message})
+        except (OSError, ValueError):
+            pass                                 # the answer had already started, or the connection is gone
+
+    def do_GET(self):
+        self._safely(self._get)
+
+    def do_POST(self):
+        self._safely(self._post)
+
+    def do_DELETE(self):
+        self._safely(self._delete)
 
     # ---- forward to Ollama ------------------------------------------------
     def _proxy(self):
@@ -1336,7 +1406,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.close_connection = True
 
     # ---- routes -----------------------------------------------------------
-    def do_GET(self):
+    def _get(self):
         url = urllib.parse.urlparse(self.path)
         if url.path in ("/", "/index.html"):
             # The page holds no secret: it signs in itself (see app.js), so it can be served to anyone.
@@ -1394,7 +1464,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(404, {"error": str(e)})
         self.send_error(404)
 
-    def do_POST(self):
+    def _post(self):
         if self.path == "/app/session":
             # Trades the key from the private launch link for the secret.
             if not self._host_ok():
@@ -1421,6 +1491,9 @@ class Handler(SimpleHTTPRequestHandler):
                     args = json.loads(args or "{}")
                 if not isinstance(args, dict):
                     args = {}
+                # Arguments starting with "_" are the server's own settings (sandbox, network, search address).
+                # They come from the model's tool call otherwise, which a web page could steer: drop them all.
+                args = {k: v for k, v in args.items() if not str(k).startswith("_")}
                 if name not in TOOLS:
                     raise ToolError(f"Unknown action: {name}")
                 if name == "web_search" and req.get("searxng"):
@@ -1478,7 +1551,9 @@ class Handler(SimpleHTTPRequestHandler):
             # Closes and deletes every conversation; also out of the graphics card, where the last one is cached.
             try:
                 req = json.loads(self._body() or b"{}")
-            except (ValueError, ToolError):
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict):
                 req = {}
             result = {"conversations": conversations_delete_all(), "unloaded": unload_models()}
             if req.get("backups") is True:
@@ -1502,8 +1577,10 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self.path == "/app/memory":
             try:
-                text = json.loads(self._body() or b"{}").get("memory", "")
-                memory_write(str(text)[:MAX_MEMORY])
+                req = json.loads(self._body() or b"{}")
+                if not isinstance(req, dict) or not isinstance(req.get("memory"), str):
+                    raise ToolError("Send the memory as {\"memory\": \"...\"}.")    # never wipe it by accident
+                memory_write(req["memory"][:MAX_MEMORY])
                 return self._json(200, {"ok": True})
             except (ValueError, OSError) as e:
                 return self._json(400, {"error": str(e)})
@@ -1518,7 +1595,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(400, {"error": str(e)})
         self.send_error(404)
 
-    def do_DELETE(self):
+    def _delete(self):
         if self.path.startswith("/api/"):
             return self._allowed() and self._proxy()
         if self.path == "/app/network":
@@ -1557,6 +1634,44 @@ CHECK_TOOLS = [
      "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "What to search for"}},
                     "required": ["query"]}}},
 ]
+
+
+def listening_addresses(port, tables=None):
+    """The addresses on which something listens on this TCP port, read from the kernel (/proc/net/tcp and tcp6),
+    so no extra program is needed. Returns for example ["127.0.0.1"] or ["0.0.0.0", "::"]."""
+    if tables is None:
+        tables = []
+        for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+            try:
+                with open(name) as f:
+                    tables.append(f.read())
+            except OSError:
+                pass
+    found = []
+    for table in tables:
+        for line in table.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 4 or parts[3] != "0A":            # 0A = listening
+                continue
+            address, _, hexport = parts[1].partition(":")
+            if int(hexport, 16) != port:
+                continue
+            raw = bytes.fromhex(address)
+            if len(raw) == 4:                                   # IPv4, stored little-endian
+                found.append(str(ipaddress.IPv4Address(raw[::-1])))
+            elif len(raw) == 16:                                # IPv6: four little-endian 32-bit words
+                found.append(str(ipaddress.IPv6Address(b"".join(raw[i:i + 4][::-1] for i in range(0, 16, 4)))))
+    return found
+
+
+def only_local(addresses):
+    """True when every address is a loopback address (reachable from this computer only)."""
+    def local(a):
+        ip = ipaddress.ip_address(a)
+        if ip.version == 6 and ip.ipv4_mapped:                  # ::ffff:127.0.0.1
+            ip = ip.ipv4_mapped
+        return ip.is_loopback
+    return all(local(a) for a in addresses)
 
 
 def full_model_test(name, caps, report):
@@ -1691,6 +1806,20 @@ def self_check(quick=False, full=False, model=""):
             report("ok", f"Ollama {version} is running")
     except (urllib.error.URLError, OSError, ValueError):
         report("fail", "Ollama is not running.", "Start OpenKatzeAI with its icon, or run: sudo systemctl restart ollama")
+
+    # --- reachable from this computer only?
+    for port, what, fix in ((OLLAMA_PORT, "Ollama",
+                             "Anyone on your network can use your models. Run install.sh again, or set "
+                             "OLLAMA_HOST=127.0.0.1:11434 with: sudo systemctl edit ollama"),
+                            (PORT, "OpenKatzeAI", "Do not change HOST in server.py; restart with ./start.sh --restart"),
+                            (LocalSearch.PORT, "Your search engine (SearXNG)", "Run: bash install-search.sh  (it writes bind_address 127.0.0.1)")):
+        addresses = listening_addresses(port)
+        if not addresses:
+            continue
+        if only_local(addresses):
+            report("ok", f"{what} can only be reached from this computer (port {port})")
+        else:
+            report("fail", f"{what} can be reached from other computers: it listens on {', '.join(sorted(set(addresses)))} port {port}.", fix)
 
     models = []
     if up:

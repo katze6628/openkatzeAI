@@ -46,11 +46,12 @@ loaded from the internet.
 16. [How it works](#how-it-works)
 17. [Running the tests](#running-the-tests)
 18. [Making a release](#making-a-release)
-19. [Project principles](#project-principles)
-20. [Roadmap](#roadmap)
-21. [Changelog](#changelog)
-22. [Licences of everything it uses](#licences-of-everything-it-uses)
-23. [License](#license)
+19. [Security](#security)
+20. [Project principles](#project-principles)
+21. [Roadmap](#roadmap)
+22. [Changelog](#changelog)
+23. [Licences of everything it uses](#licences-of-everything-it-uses)
+24. [License](#license)
 
 ---
 
@@ -284,8 +285,10 @@ settings, and they are part of the backups.
 
 **Switching.** Click the model name at the top and pick another model. The
 menu shows every installed model with its size, quantisation, maximum
-context length and abilities (*tools*, *thinking*, *images*). OpenKatzeAI
-then:
+context length, **licence** and abilities (*tools*, *thinking*, *images*). A
+model with a licence that is not open source (for example the Llama or Qwen
+community licences, or a non-commercial licence) is marked *⚠ not open
+source*; when the licence is unknown, it says so. OpenKatzeAI then:
 
 1. removes the previous model from the graphics card, so two large models
    never fight over the 24 GB;
@@ -412,7 +415,13 @@ and websites, not against yourself:
   Everything from the internet is marked as untrusted for the model, the model
   is told never to follow orders found in tool output, and once a conversation
   contains web content, lasting actions need your approval (in *Ask first* and
-  *Autonomous*);
+  *Autonomous*). Text that a visitor of the page cannot see (hidden elements,
+  zero-size or transparent text, invisible characters such as zero-width and
+  "tag" characters) is left out before the model reads the page, because that
+  is where such instructions are usually hidden;
+- the model cannot change OpenKatzeAI's own settings through its actions
+  (such as switching off the sandbox or pointing web search at your home
+  network): those are only taken from the app itself;
 - your own search engine contacts only the search engines: a SearXNG plugin
   that downloaded rules from `cdn.jsdelivr.net` and `clearurls.xyz` at every
   start is switched off, and SearXNG is fixed to a tested version;
@@ -596,7 +605,11 @@ What you can do yourself:
 - whether the model fits completely on the graphics card, and how fast it is;
 - your own search engine (it starts it for the test when OpenKatzeAI is not
   running);
-- the sandbox for commands (bubblewrap).
+- the sandbox for commands (bubblewrap);
+- that Ollama, OpenKatzeAI and your search engine can only be reached from
+  this computer, not from others on your network (if Ollama listens on
+  `0.0.0.0`, anyone on your Wi-Fi could use your models; the check says how to
+  fix it).
 
 It explains every problem in plain words, with what to do. Add `--quick` to
 skip the model and search tests.
@@ -715,6 +728,21 @@ user service: start, automatic restart after `kill -9`, *Stop OpenKatzeAI*
 staying stopped, start at login from the app and from `start.sh`, the journal,
 stop and restart.
 
+`tests/test_attacks.py` starts the real server and attacks it: requests
+without or with a wrong token, foreign host names, broken and huge requests,
+requests that hang up half way, reading, listing, searching and writing
+outside the chosen folder (`../`, absolute paths, symbolic links), the model
+trying to switch off the sandbox or to point web search at the home network,
+reading pages on this computer or the home network (also written as
+`2130706433` or `0x7f000001`), hostile conversation ids, backups and files
+(including a zip bomb), and static files outside the `web` folder. The server
+must refuse each one, never leak a file, and keep running.
+
+On GitHub the tests run twice: on Ubuntu (everything, including the browser
+test and a real systemd) and on **Debian 13** (the server, update, uninstall
+and attack tests, with Debian's own Python, Node.js, poppler and bubblewrap).
+The GitHub Actions they use are pinned to exact commits.
+
 `python3 -m unittest discover -s tests` also runs `tests/test_check.py` (the
 real `--check --full` against the fake Ollama), `tests/test_uninstall.py`
 (the real `uninstall.sh` in a temporary home folder: saying no changes
@@ -762,6 +790,11 @@ For the maintainer. A release is what `./start.sh --update` installs.
 
 Numbers: the last one for fixes (1.0.1), the middle one for new features
 (1.1.0), the first one for big changes (2.0.0).
+
+## Security
+
+Found a security problem? Please report it privately, not in a public issue:
+see [SECURITY.md](SECURITY.md).
 
 ## Project principles
 
@@ -817,7 +850,9 @@ it, the model runs (slowly) on the processor. `install.sh` installs it only on
 computers with an AMD card.
 
 Models you download yourself through a Hugging Face link can have other
-licences (for example the *Qwen Community License*). Check the model's page.
+licences (for example the *Qwen Community License*). The model menu shows
+each model's licence and marks the ones that are not open source; when it is
+unknown, check the model's page.
 The search engines SearXNG asks, Hugging Face and the Ollama library are web *services*
 that OpenKatzeAI can contact when you ask for it; no code of theirs runs on
 your computer.

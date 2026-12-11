@@ -6,6 +6,8 @@ on:
   push:
   pull_request:
 
+# Every action is pinned to an exact commit (a tag can be moved, a commit cannot), so a hijacked
+# action can never run in these tests unnoticed. The comment shows which version it is.
 permissions:
   contents: read
 
@@ -14,13 +16,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
         with:
           node-version: "22"
 
@@ -61,8 +63,31 @@ jobs:
 
       - name: Keep the screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: screenshots
           path: /tmp/okai_test/shots
           if-no-files-found: ignore
+
+  # The same server, update, uninstall, attack and Markdown tests on Debian 13 (trixie), the system
+  # OpenKatzeAI is made for, with Debian's own Python, Node.js, poppler and bubblewrap.
+  debian:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 15
+    steps:
+      - name: Debian packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 nodejs git ca-certificates poppler-utils bubblewrap shellcheck curl
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Server, update, uninstall and attack tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Markdown renderer tests
+        run: node tests/markdown_test.js
+
+      - name: Shell scripts (shellcheck)
+        run: shellcheck -S warning start.sh install.sh install-search.sh uninstall.sh tests/systemd_test.sh
