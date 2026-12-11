@@ -5,6 +5,8 @@
 #   ./start.sh --stop        stop OpenKatzeAI
 #   ./start.sh --restart     stop and start again (for example after an update)
 #   ./start.sh --foreground  run in this terminal and show its messages (Ctrl+C stops)
+#   ./start.sh --check       check that everything works, and explain what to fix
+#   ./start.sh --update      download the newest version from GitHub and restart
 cd "$(dirname "$0")" || exit 1
 DIR="$(pwd)"
 PORT="${OPENKATZEAI_PORT:-3210}"
@@ -49,11 +51,75 @@ open_browser() {
   xdg-open "$URL" >/dev/null 2>&1 || say "OpenKatzeAI is running. Open $URL in your browser."
 }
 
+REPO_URL="${OPENKATZEAI_REPO:-https://github.com/katze6628/openkatzeAI.git}"
+BRANCH="main"
+
+# Downloads the newest version. Conversations, memory and settings are not touched:
+# they are not part of the project files (see .gitignore).
+update() {
+  if ! command -v git >/dev/null 2>&1; then
+    say "git is needed to update. Install it with: sudo apt install git"; exit 1
+  fi
+  local was_running="" before
+  running && was_running=1
+  if [ -d .git ]; then
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+      echo "You changed these project files yourself:"
+      git status --short --untracked-files=no
+      echo "The update was stopped so nothing is lost. Keep a copy of your changes, then undo them with"
+      echo "  git checkout -- <file>     and run ./start.sh --update again."
+      exit 1
+    fi
+    before="$(git rev-parse HEAD)"
+    echo "Downloading the newest version..."
+    git fetch -q origin "$BRANCH" || { say "Downloading failed. Is there an internet connection?"; exit 1; }
+    if ! git merge -q --ff-only "origin/$BRANCH"; then
+      echo "Your copy has commits of its own, so it cannot be updated automatically."
+      echo "Use git to combine them, for example: git pull --rebase"
+      exit 1
+    fi
+  else
+    # The first time: turn this folder into a git copy, so later updates are one command.
+    echo "This folder is not a git copy yet. Turning it into one (your conversations, memory and settings stay)."
+    local backup tmp
+    backup="$STATE/backup-before-update-$(date +%Y%m%d-%H%M%S).tar.gz"
+    tar -czf "$backup" -C "$DIR" . && echo "A copy of the old folder is saved in: $backup"
+    tmp="$(mktemp -d)"
+    git clone -q --branch "$BRANCH" "$REPO_URL" "$tmp/repo" || { rm -rf "$tmp"; say "Downloading failed. Is there an internet connection?"; exit 1; }
+    mv "$tmp/repo/.git" "$DIR/.git"
+    rm -rf "$tmp"
+    git reset -q --hard HEAD
+    before=""
+    # Files of the very first (Dutch) version that are no longer used; they are in the backup above.
+    for old in installeer.sh LEESMIJ.md web/icoon.svg; do
+      [ -f "$old" ] && rm -f "$old" && echo "Removed the old file $old"
+    done
+  fi
+  chmod +x start.sh install.sh install-search.sh server.py 2>/dev/null || true
+  if [ -n "$before" ] && [ "$before" = "$(git rev-parse HEAD)" ]; then
+    echo "You already have the newest version."
+  else
+    echo "Updated. What changed:"
+    git log --format="  - %s" ${before:+"$before..HEAD"} | head -n 15
+  fi
+  # Keep the local search engine up to date too, when it is installed.
+  if [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/openkatzeai/searxng/src/.git" ]; then
+    bash "$DIR/install-search.sh" >/dev/null 2>&1 && echo "The local search engine is up to date." || echo "Updating the local search engine failed; run: bash install-search.sh"
+  fi
+  if [ -n "$was_running" ]; then
+    # Continue with the new version of this script.
+    exec bash "$DIR/start.sh" --restart
+  fi
+  exit 0
+}
+
 case "$1" in
   --stop) stop; exit 0 ;;
   --restart) stop ;;
+  --check) shift; exec python3 server.py --check "$@" ;;
+  --update) update ;;
   --foreground|"") ;;
-  *) echo "Usage: ./start.sh [--stop | --restart | --foreground]"; exit 1 ;;
+  *) echo "Usage: ./start.sh [--stop | --restart | --foreground | --check | --update]"; exit 1 ;;
 esac
 
 if ! command -v ollama >/dev/null 2>&1; then
@@ -65,7 +131,7 @@ fi
 if ! curl -s --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
   echo "Starting Ollama..."
   OLLAMA_HOST=127.0.0.1:11434 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 \
-  OLLAMA_KEEP_ALIVE=30m OLLAMA_MAX_LOADED_MODELS=1 \
+  OLLAMA_KEEP_ALIVE=30m OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1 \
     nohup ollama serve >>"$STATE/ollama.log" 2>&1 &
   for _ in $(seq 1 30); do
     curl -s --max-time 2 http://127.0.0.1:11434/api/tags >/dev/null 2>&1 && break
