@@ -3,13 +3,6 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
-## 1.3.1 – 11 December 2026
-
-- **Fix: `./start.sh --update` did not see a release tagged without "v".** The
-  1.3.0 release was tagged `1.3.0`, and `--update` only looked for tags such as
-  `v1.2.0`, so it stayed on 1.2.0. Tags with and without `v` are now both found
-  and sorted by version number (so 1.10.0 is still newer than 1.3.0).
-
 ## 1.3.0 – 11 December 2026
 
 More stability and a simpler settings window.
