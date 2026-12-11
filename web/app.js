@@ -2,7 +2,30 @@
 /* =========================================================================
    OpenKatzeAI – the complete chat interface. Plain JavaScript, no libraries.
    ========================================================================= */
-const TOKEN = document.querySelector('meta[name=token]').content;
+// Sign-in. The private link that the icon or start.sh opens ends in #launch=<key>. The page trades that key for
+// the secret and keeps it in this page's own storage: other websites and other ports cannot read it.
+let TOKEN = "";
+try{ TOKEN = localStorage.getItem("okai.token") || ""; }catch{}
+async function signIn(){
+  const m = location.hash.match(/launch=([\w-]+)/);
+  if(!m) return;
+  history.replaceState(null, "", location.pathname);     // the key does not stay in the address bar
+  try{
+    const r = await fetch("/app/session", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({key: m[1]})});
+    if(r.ok){ TOKEN = (await r.json()).token; try{ localStorage.setItem("okai.token", TOKEN); }catch{} }
+  }catch{}
+}
+function signedOut(){
+  try{ localStorage.removeItem("okai.token"); }catch{}
+  TOKEN = "";
+  busy = false;
+  for(const x of Object.values(saving)) clearTimeout(x.retry);
+  Object.keys(saving).forEach(k => delete saving[k]);
+  document.body.innerHTML = '<main class="stopped"><img src="icon.svg" alt=""><h1>OpenKatzeAI</h1>' +
+    '<p>Open OpenKatzeAI with its icon in your applications menu, or run <code>./start.sh</code> in its folder. ' +
+    'That opens a private link that signs you in.</p>' +
+    '<p>This protects your conversations and files from other users of this computer.</p></main>';
+}
 const DEFAULT_MODEL = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M";
 const KEEP_ALIVE = "30m";
 const MAX_STEPS = {ask: 30, auto: 100, free: 200};
@@ -70,6 +93,7 @@ async function api(path, options = {}){
   if(!r.ok){
     let message = "Error " + r.status;
     try{ const j = await r.json(); if(j.error) message = j.error; }catch{}
+    if(r.status === 403 && /^Not signed in/.test(message)){ signedOut(); throw new DOMException("signed out", "AbortError"); }
     throw new Error(message);
   }
   return r;
@@ -1716,6 +1740,8 @@ document.addEventListener("keydown", e => {
    Start
    ========================================================================= */
 (async () => {
+  await signIn();
+  if(!TOKEN){ signedOut(); return; }
   newChat(false);
   await migrateBrowserConversations();
   await loadIndex();
@@ -1725,5 +1751,5 @@ document.addEventListener("keydown", e => {
   else warmUp();     // so the first answer does not have to wait for loading
   $("#input").focus();
 })();
-setInterval(() => { if(!busy && status.text().startsWith("Error:")) loadModels(); }, 5000);
-setInterval(() => { if(!busy && !document.hidden) refreshLoaded(); }, 15000);
+setInterval(() => { if(TOKEN && !busy && status.text().startsWith("Error:")) loadModels(); }, 5000);
+setInterval(() => { if(TOKEN && !busy && !document.hidden) refreshLoaded(); }, 15000);

@@ -60,7 +60,6 @@ OLLAMA_PORT = int(os.environ.get("OLLAMA_PROXY_PORT", "11434"))
 WEB_DIR = os.path.join(APP_DIR, "web")
 TOKEN = ""          # the secret that unlocks the app; loaded from STATE_DIR/secret by load_secret()
 LAUNCH_KEY = ""     # one key per start, used in the link that start.sh opens
-COOKIE = "openkatzeai"
 HOME = os.path.expanduser("~")
 
 MAX_READ = 40_000          # characters per file read
@@ -142,7 +141,9 @@ def load_secret():
             f.write(TOKEN)
     os.chmod(path, 0o600)
     LAUNCH_KEY = secrets.token_urlsafe(24)
-    launch = f"http://127.0.0.1:{PORT}/open?key={LAUNCH_KEY}"
+    # The key is after "#", so it is never sent over the network or written to logs. The page trades it for
+    # the secret (POST /app/session) and keeps that in its own storage, which other ports cannot read.
+    launch = f"http://127.0.0.1:{PORT}/#launch={LAUNCH_KEY}"
     fd = os.open(os.path.join(STATE_DIR, "launch-url"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(launch + "\n")
@@ -718,6 +719,7 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
     """Checks every redirect target too, so a website cannot bounce us to a local address."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         check_address(newurl)
+        net_log("Redirected by the website to", newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -1200,20 +1202,14 @@ class Handler(SimpleHTTPRequestHandler):
         # Blocks DNS-rebinding attacks: only our own address is accepted.
         return self.headers.get("Host", "") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
 
-    def _has_session(self):
-        # The session cookie is only given out through the link that start.sh opens (see /open), whose key is
-        # in a file only you can read. Other users of this computer can reach the port, but not get in.
-        for part in (self.headers.get("Cookie") or "").split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == COOKIE and secrets.compare_digest(value, TOKEN):
-                return True
-        return False
-
     def _allowed(self):
+        # The secret is only given out for the key in the link that start.sh opens, which is in a file only you
+        # can read. Other users of this computer can reach the port, but not get in. (No cookie on purpose:
+        # browsers send cookies to every port of 127.0.0.1, so any other local web server could collect it.)
         if not self._host_ok():
             self.send_error(403)
             return False
-        if not self._has_session() or not secrets.compare_digest(self.headers.get("X-Token", ""), TOKEN):
+        if not TOKEN or not secrets.compare_digest(self.headers.get("X-Token", ""), TOKEN):
             self._json(403, {"error": "Not signed in. Open OpenKatzeAI with its icon (or ./start.sh), then reload."})
             return False
         return True
@@ -1280,42 +1276,15 @@ class Handler(SimpleHTTPRequestHandler):
             conn.close()
         self.close_connection = True
 
-    def _signed_out(self, status):
-        page = ("<!DOCTYPE html><meta charset=utf-8><title>OpenKatzeAI</title>"
-                "<body style='font:16px system-ui;max-width:520px;margin:15vh auto;padding:0 20px'>"
-                "<h1>OpenKatzeAI</h1><p>Open OpenKatzeAI with its icon in your applications menu, or run "
-                "<code>./start.sh</code> in its folder. That opens a private link that signs you in.</p>"
-                "<p>This protects your conversations and files from other users of this computer.</p>").encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(page)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(page)
-
     # ---- routes -----------------------------------------------------------
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
-        if url.path == "/open":
-            # The link opened by start.sh: hands out the session cookie, then goes to the app.
-            if not self._host_ok():
-                return self.send_error(403)
-            key = urllib.parse.parse_qs(url.query).get("key", [""])[0]
-            if not (LAUNCH_KEY and secrets.compare_digest(key, LAUNCH_KEY)):
-                return self._signed_out(403)
-            self.send_response(303)
-            self.send_header("Set-Cookie", f"{COOKIE}={TOKEN}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")
-            self.send_header("Location", "/")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
         if url.path in ("/", "/index.html"):
+            # The page holds no secret: it signs in itself (see app.js), so it can be served to anyone.
             if not self._host_ok():
                 return self.send_error(403)
-            if not self._has_session():
-                return self._signed_out(401)
             with open(os.path.join(WEB_DIR, "index.html"), "rb") as f:
-                page = f.read().replace(b"__TOKEN__", TOKEN.encode())
+                page = f.read()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(page)))
@@ -1352,6 +1321,17 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if self.path == "/app/session":
+            # Trades the key from the private launch link for the secret.
+            if not self._host_ok():
+                return self.send_error(403)
+            try:
+                key = str(json.loads(self._body() or b"{}").get("key", ""))
+            except (ValueError, ToolError, AttributeError):
+                key = ""
+            if not (LAUNCH_KEY and TOKEN and secrets.compare_digest(key, LAUNCH_KEY)):
+                return self._json(403, {"error": "This link has expired. Open OpenKatzeAI with its icon (or ./start.sh)."})
+            return self._json(200, {"token": TOKEN})
         if self.path.startswith("/api/"):
             return self._allowed() and self._proxy()
         if not self.path.startswith("/app/") or not self._allowed():
