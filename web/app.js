@@ -1560,6 +1560,7 @@ async function openSettings(){
   $("#optSearxng").value = settings.searxng;
   $("#optCmdNet").checked = !!settings.commandNetwork;
   $("#optOffline").checked = !!settings.offline;
+  api("/app/autostart").then(r => r.json()).then(a => { $("#autostartRow").hidden = !a.available; $("#optAutostart").checked = a.on; }).catch(() => {});
   $("#pullBtn").disabled = !!settings.offline;
   $("#instructionsStatus").textContent = "";
   $("#memoryText").value = await loadMemory();
@@ -1900,6 +1901,13 @@ function setOffline(on){
 }
 $("#offlineBtn").onclick = () => setOffline(false);
 $("#optOffline").onchange = e => setOffline(e.target.checked);
+$("#optAutostart").onchange = async e => {
+  try{
+    const a = await (await api("/app/autostart", {method: "POST", body: JSON.stringify({on: e.target.checked})})).json();
+    e.target.checked = a.on;
+    toast(a.on ? "OpenKatzeAI now starts in the background when you log in." : "OpenKatzeAI no longer starts when you log in.");
+  }catch(err){ toast("Could not change this: " + err.message); }
+};
 $("#newChat").onclick = () => newChat();
 $("#settingsBtn").onclick = openSettings;
 $("#quitBtn").onclick = async () => {

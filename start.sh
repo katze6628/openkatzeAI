@@ -10,6 +10,10 @@
 #   ./start.sh --update --latest   follow the development version instead (newest changes, less tested)
 #   ./start.sh --rollback    go back to the version you had before the last update
 #   ./start.sh --version     show which version you have
+#   ./start.sh --autostart on|off   start OpenKatzeAI (in the background) when you log in
+#
+# Where systemd is available (Debian and most others), OpenKatzeAI runs as a systemd *user* service:
+# it is restarted automatically if it ever crashes, and its messages go to: journalctl --user -u openkatzeai
 cd "$(dirname "$0")" || exit 1
 DIR="$(pwd)"
 PORT="${OPENKATZEAI_PORT:-3210}"
@@ -36,9 +40,44 @@ our_pid() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && grep -q "server.py" "/proc/$pid/cmdline" 2>/dev/null && echo "$pid"
 }
 
+# --- systemd user service -------------------------------------------------
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+UNIT="$UNIT_DIR/openkatzeai.service"
+use_systemd() {
+  [ -z "$OPENKATZEAI_NO_SYSTEMD" ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+# Writes the service file (again when this folder or the port changed).
+write_unit() {
+  local want
+  want="[Unit]
+Description=OpenKatzeAI (private AI chat on this computer)
+Documentation=file://$DIR/README.md
+
+[Service]
+Type=simple
+WorkingDirectory=$DIR
+ExecStart=/usr/bin/env python3 \"$DIR/server.py\" --no-browser
+Environment=OPENKATZEAI_PORT=$PORT
+# A crash restarts it; \"Stop OpenKatzeAI\" in the app ends it cleanly and it stays stopped.
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target"
+  if [ "$(cat "$UNIT" 2>/dev/null)" != "$want" ]; then
+    mkdir -p "$UNIT_DIR"
+    printf '%s\n' "$want" >"$UNIT"
+    systemctl --user daemon-reload
+  fi
+}
+service_active() { systemctl --user is-active --quiet openkatzeai 2>/dev/null; }
+
 stop() {
   local pid
-  if pid="$(our_pid)"; then
+  if use_systemd && service_active; then
+    systemctl --user stop openkatzeai
+    echo "OpenKatzeAI stopped."
+  elif pid="$(our_pid)"; then
     kill "$pid" 2>/dev/null
     for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
     kill -9 "$pid" 2>/dev/null || true
@@ -197,8 +236,17 @@ case "$1" in
   --update) [ "$2" = "--latest" ] && update latest || update "" ;;
   --rollback) rollback ;;
   --version) version; exit 0 ;;
+  --autostart)
+    use_systemd || { echo "Starting at login needs systemd, which is not available here."; exit 1; }
+    write_unit
+    case "$2" in
+      on) systemctl --user enable --quiet openkatzeai && echo "OpenKatzeAI now starts in the background when you log in." ;;
+      off) systemctl --user disable --quiet openkatzeai && echo "OpenKatzeAI no longer starts when you log in." ;;
+      *) systemctl --user is-enabled --quiet openkatzeai && echo "on" || echo "off" ;;
+    esac
+    exit 0 ;;
   --foreground|"") ;;
-  *) echo "Usage: ./start.sh [--stop | --restart | --foreground | --check | --update [--latest] | --rollback | --version]"; exit 1 ;;
+  *) echo "Usage: ./start.sh [--stop | --restart | --foreground | --check | --update [--latest] | --rollback | --version | --autostart on|off]"; exit 1 ;;
 esac
 
 if ! command -v ollama >/dev/null 2>&1; then
@@ -228,8 +276,16 @@ if running; then
   exit 0
 fi
 
-nohup python3 "$DIR/server.py" --no-browser >>"$LOG" 2>&1 </dev/null &
-echo $! >"$PIDFILE"
+if use_systemd; then
+  write_unit
+  systemctl --user start openkatzeai
+  LOG="journalctl --user -u openkatzeai"
+else
+  # Without systemd: a plain background process. Keep the log small (the last part is enough).
+  if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 5000000 ]; then mv -f "$LOG" "$LOG.1"; fi
+  nohup python3 "$DIR/server.py" --no-browser >>"$LOG" 2>&1 </dev/null &
+  echo $! >"$PIDFILE"
+fi
 for _ in $(seq 1 50); do
   running && break
   sleep 0.2

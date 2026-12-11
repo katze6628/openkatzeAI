@@ -6,6 +6,7 @@
 #
 # What install.sh added, and what this script can remove:
 #   - the shortcut in the applications menu and on the desktop
+#   - the systemd user service (and starting at login), which start.sh creates
 #   - your own search engine (SearXNG) in ~/.local/share/openkatzeai
 #   - the Ollama settings for OpenKatzeAI (/etc/systemd/system/ollama.service.d/openkatzeai.conf)
 #   - your data: conversations, memory, backups, logs (asked, default: keep)
@@ -36,6 +37,12 @@ fi
 echo
 echo "[1] Stopping OpenKatzeAI..."
 bash "$DIR/start.sh" --stop >/dev/null 2>&1 || true
+UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/openkatzeai.service"
+if [ -f "$UNIT" ]; then
+  systemctl --user disable --quiet openkatzeai 2>/dev/null || true
+  rm -f "$UNIT"
+  systemctl --user daemon-reload 2>/dev/null || true
+fi
 
 echo "[2] Removing the shortcuts..."
 rm -f "$HOME/.local/share/applications/openkatzeai.desktop"
