@@ -21,8 +21,8 @@ and after the one-time installation everything works without internet. Only
 web search needs a connection, and you can switch it off with one click.
 
 It is small, plain and readable: one Python file for the server, one HTML file
-for the interface, no frameworks, no packages, and nothing loaded from the
-internet.
+for the interface, a few shell scripts, no frameworks, no packages, and nothing
+loaded from the internet.
 
 ---
 
@@ -76,11 +76,23 @@ internet.
 - **Python 3** (already installed on almost every Linux system).
 - **Internet once**, for the installation and to download models.
 
+**Tested on:** Debian 13 (kernel 6.12), AMD Radeon RX 7900 XTX, Ollama 0.40.21.
+The default model (Qwen3.8 27B, Q4_K_M) runs completely on the graphics card at
+about **40 tokens per second** with 16K conversation memory, measured with
+`./start.sh --check`.
+
 ## Installation
 
-Download this project (green **Code** button → *Download ZIP*, or
-`git clone https://github.com/katze6628/openkatzeAI`), open a terminal in the
-project folder and run:
+Download this project, open a terminal in the project folder and run the
+installer. The easiest way, which also makes updating a single command:
+
+```bash
+git clone https://github.com/katze6628/openkatzeAI
+cd openkatzeAI
+```
+
+(A *Download ZIP* from the green **Code** button works too; the first
+`./start.sh --update` then turns the folder into a git copy.) Then:
 
 ```bash
 bash install.sh
@@ -155,7 +167,8 @@ the top, and the chat itself.
   models that support images.
 - Answers support tables, lists, quotes and code. Code blocks have a **Copy**
   button and black-and-white syntax highlighting.
-- Under every answer you see which model wrote it and how fast it was.
+- Under every answer you see which model wrote it, how fast it was, and how
+  long it took before the first word.
 
 **Under the last answer**
 
@@ -186,9 +199,12 @@ the top, and the chat itself.
 - **Your instructions**: tell the model who you are and how it should behave.
   These are added to every conversation and take priority over everything
   else.
-- **Web search**: optionally the address of your own SearXNG.
-- **Memory**: facts the model remembered between conversations. You can
-  read, edit or clear them.
+- **Web search**: whether your own search engine is running, and optionally
+  the address of another SearXNG.
+- **Memory**: facts the model remembered between conversations. Every new
+  conversation starts with these. You can read, edit or clear them.
+- **Backup**: download all conversations, the memory and the settings in one
+  file, or restore such a file (see [Backup](#backup)).
 
 ## Models: choosing, switching, downloading
 
@@ -271,9 +287,10 @@ principle do anything on your computer, just like a command you type yourself.
 - **The page loads nothing from the internet**: no fonts, scripts or images
   from other websites. The server enforces this with a Content-Security-Policy.
   Images inside answers are shown as links instead of being loaded.
-- **Web search is optional** and only uses privacy-friendly search engines
-  (DuckDuckGo and Mojeek), or your own [SearXNG](https://docs.searxng.org).
-  Safe search is off, so results are not filtered on content.
+- **Web search is optional.** It uses your own search engine
+  ([SearXNG](https://docs.searxng.org), installed by `install.sh` and running
+  only on your computer), or otherwise the privacy-friendly DuckDuckGo and
+  Mojeek. Safe search is off, so results are not filtered on content.
 - **No content restrictions in the app.** What the model will and won't do is
   decided by the model you choose and the instructions you give it. The app
   asks the model for direct answers without unnecessary warnings or
@@ -300,10 +317,10 @@ Everything is stored as ordinary files that you can open, copy and back up:
 | Conversations | `conversations/` next to the program, one `.json` file per conversation |
 | The model's memory | `memory.md` next to the program (plain text) |
 | Models | Ollama's own folder (`/usr/share/ollama/.ollama/models` for the system service) |
-| Settings | Your browser's local storage |
-
+| Settings | Your browser's local storage (and in every backup) |
 | Your own search engine | `~/.local/share/openkatzeai/searxng/` (program and `settings.yml`) |
 | Logs | `~/.local/state/openkatzeai/` (`server.log`, `searxng.log`) |
+| Backups made before an update | `~/.local/state/openkatzeai/backup-before-update-<date>.tar.gz` |
 
 Both `conversations/` and `memory.md` are listed in `.gitignore`, so they can
 never end up on GitHub by accident.
@@ -384,6 +401,10 @@ graphics card free for the model:
 - Every answer shows its **speed** and **how long it took before the first
   word**. That second number is mostly the time to read the conversation.
 
+As a guide: on the Radeon RX 7900 XTX the default model writes about **40
+tokens per second** (roughly 30 words per second), completely on the graphics
+card.
+
 What you can do yourself:
 
 - **Think off** gives much faster answers with reasoning models, which is fine
@@ -407,25 +428,37 @@ The first version of this project had a Dutch interface and was called
   are converted;
 - `geheugen.md` is renamed to `memory.md` and `gesprekken/` to `conversations/`;
 - running `install.sh` again replaces the old *Lokale AI* shortcuts and the old
-  Ollama settings file with the OpenKatzeAI versions.
+  Ollama settings file with the OpenKatzeAI versions;
+- the first `./start.sh --update` turns the folder into a git copy and removes
+  the files that are no longer used (`installeer.sh`, `LEESMIJ.md`,
+  `web/icoon.svg`), after saving a copy of the whole folder.
 
 ## Troubleshooting
 
-**Start here:** run `./start.sh --check`. It checks Ollama and its version,
-your graphics card and driver, your access to the card, free disk space,
-whether the model fits completely on the graphics card and how fast it is, web
-search, and your own search engine. It explains every problem in plain words,
-with what to do. Add `--quick` to skip the model and search tests.
+**Start here:** run `./start.sh --check`. It checks:
+
+- Ollama and its version;
+- your graphics card, its driver and your access to it;
+- free disk space for models;
+- whether the model fits completely on the graphics card, and how fast it is;
+- your own search engine (it starts it for the test when OpenKatzeAI is not
+  running);
+- each built-in search engine, with the reason when one does not answer (no
+  connection, a robot check, or a changed website).
+
+It explains every problem in plain words, with what to do. Add `--quick` to
+skip the model and search tests.
 
 | Problem | What to do |
 |---|---|
+| `./start.sh`: "Permission denied" | The file lost its "executable" mark, for example after copying. Run `chmod +x start.sh` (no `sudo` needed), or start it with `bash start.sh`. `./start.sh --update` sets it right for good. |
 | "Ollama is not running" | Start again via the icon, or run `sudo systemctl restart ollama`. |
 | Is the graphics card used? | Look at the dot next to the model name: filled means completely on the graphics card. You can also run `ollama ps`; it should say **100% GPU**. If it says CPU, restart the computer after installation and check with `groups` that you are in `render` and `video`. |
 | "does not fit completely on the graphics card" | Choose a smaller *Conversation memory* in Settings, or a smaller model. |
 | Slow, or the model will not load | Choose a smaller *Conversation memory* in Settings (for example 8K), or a smaller model. |
 | "This model cannot use files, the web or memory" | That model has no tool support. It still answers from its own knowledge. Choose a model marked *tools* for files and web search. |
 | Images cannot be added | Choose a model marked *images*. |
-| Web search does not work | Install your own search engine: `bash install-search.sh`. Or run `python3 server.py --test-search your question` to see which search engines respond. |
+| Web search does not work | Run `./start.sh --check`: it tests your own search engine and shows why each built-in one fails. Without your own search engine, install it with `bash install-search.sh`. |
 | The browser asks "Leave page?" | An answer is still being written, or something was not saved yet. Wait a moment, or stay on the page. |
 | "OpenKatzeAI could not start" | Another program uses port 3210. Start on another port with `OPENKATZEAI_PORT=4000 ./start.sh`, or look in `~/.local/state/openkatzeai/server.log`. |
 | The page says "Invalid token" | OpenKatzeAI was restarted. Reload the page. |
@@ -497,7 +530,9 @@ tables and code, titles, regenerating and versions, regenerating with another
 model, editing, file actions with permission prompts, all three modes,
 stopping, models without tools, reopening conversations, search, pin, rename,
 export, downloading models, your own instructions, dark mode and a phone-sized
-screen.
+screen, backup and restore, loading the model when the app opens, the warning
+when a model does not fit on the graphics card, and a folder list that answers
+slowly.
 
 ## Project principles
 
@@ -506,60 +541,82 @@ screen.
 3. **Free and open source** – the project itself is GPL-3.0, and everything it
    depends on (Python, Ollama, the recommended models) is free software or
    openly licensed.
-4. **Own code** – no frameworks, no npm or pip packages, no CDNs. Everything is
-   small enough to read.
+4. **Own code** – OpenKatzeAI itself uses no frameworks, no npm or pip packages
+   and no CDNs; everything is small enough to read. The optional search engine
+   (SearXNG) is a separate free program in its own folder.
 5. **Free to use** – no content filters in the app; you are in control.
 6. **Plain** – black and white, no decoration, only what is really needed.
 7. **Linux only** – one platform, done well.
 
 ## Changelog
 
-### OpenKatzeAI (`improvements` branch)
+### December 2026 – OpenKatzeAI
 
-- **Everything in English**: code, interface, messages, scripts and documentation.
-- **Model switching**: a model picker with details and abilities, preloading,
-  automatic unloading of the previous model, a model per conversation, the
-  model shown under every answer, regenerating with another model, a *Think*
-  switch for reasoning models, and a list of recommended models with
-  one-click download.
-- **Chat**: regenerate with versions, edit earlier messages, automatic titles,
-  pinning, renaming, export to Markdown, date groups, search across all
-  messages, your own instructions, reply-language setting, keyboard shortcuts.
-- **Answers on screen**: own Markdown renderer with tables, quotes and nested
-  lists, and own black-and-white syntax highlighting.
-- **Design**: plain black and white, no emoji or decorative icons, and an own
-  cat mascot (a simple silhouette drawn for this project).
-- **Files**: new `edit_file` and `search_files` actions; Stop really ends
-  running commands; three autonomy modes including *Fully free*.
-- **Storage**: conversations stored as files on disk instead of in the browser;
-  all writes are atomic.
-- **Privacy and freedom**: no content filters, safe search off, Bing removed,
-  optional SearXNG, nothing loaded from the internet, stricter protection of
-  the home network.
-- **Scripts**: `install.sh` and `start.sh` in English, new shortcut name, one
-  model on the graphics card at a time.
-- **Tests**: server unit tests, Markdown tests, a fake Ollama and a 58-step
-  browser test.
-- **Own search engine**: SearXNG installed by `install.sh`, started and
-  stopped together with OpenKatzeAI and used automatically.
-- **Self-check** (`./start.sh --check`), **one-command updates**
-  (`./start.sh --update`) and **backup and restore** in Settings.
-- **Speed**: the model is loaded when the app opens, the start of every request
-  stays identical within a conversation so Ollama can reuse its work, one
-  request at a time on the graphics card, smoother drawing of long answers,
-  and the time to the first word under every answer.
-- **More stable**: saving is retried automatically, the browser warns before
-  closing while something is unsaved, very large command output no longer
-  fills the memory, oversized or broken requests are refused cleanly, and
-  shorter time-outs for search engines.
-- **Tests on GitHub** for every change, 21 server tests and a 58-step browser test.
-- **Basics made more reliable**: the memory meter uses the model's real token
-  count; a warning when a model does not fit on the graphics card; no
-  terminal window (start, stop and restart from the icon or `start.sh`); the
-  folder picker always uses the folder you typed and tells you when it does
-  not exist.
+**Model switching**
+- A model picker with each model's size, quantisation, context length and
+  abilities, and whether it is loaded and completely on the graphics card.
+- Switching unloads the previous model and loads the new one straight away.
+- Every conversation remembers its model; every answer shows which model wrote
+  it.
+- Regenerate with another model, a *Think* switch for reasoning models, and
+  recommended models with one-click download.
 
-### Initial version (*Lokale AI*)
+**Chat**
+- Regenerate with versions, and edit earlier messages.
+- Automatic titles, pinning, renaming, export to Markdown and date groups.
+- Search across all messages.
+- Your own instructions, a reply-language setting and keyboard shortcuts.
+- Own Markdown renderer with tables, quotes and nested lists, and own
+  black-and-white syntax highlighting.
+
+**Files and autonomy**
+- New `edit_file` and `search_files` actions.
+- Stop really ends running commands.
+- Three modes: Ask first, Autonomous and Fully free.
+
+**Web search**
+- Your own search engine (SearXNG), installed by `install.sh`, started and
+  stopped together with OpenKatzeAI, and used automatically.
+- No content filters, safe search off, and Bing removed.
+
+**Speed**
+- The model is loaded when the app opens.
+- The start of every request stays identical within a conversation, so Ollama
+  can reuse its work.
+- One request at a time on the graphics card.
+- Smoother drawing of long answers, and the time to the first word under every
+  answer.
+
+**Reliability**
+- The memory meter uses the model's real token count.
+- A warning when a model does not fit on the graphics card.
+- Saving is retried automatically, and the browser warns before you close the
+  page with something unsaved.
+- Huge command output no longer fills the memory, and broken or oversized
+  requests are refused cleanly.
+- The folder picker always uses the folder you typed.
+
+**Tools**
+- `./start.sh` starts in the background, without a terminal window, with
+  `--stop`, `--restart`, `--foreground`, `--check` and `--update`.
+- Backup and restore in Settings.
+- `./start.sh --check` gives clear results, improved after the first test on
+  real hardware.
+
+**Privacy and storage**
+- Conversations are stored as files on disk, and all writes are atomic.
+- Nothing is loaded from the internet by the page.
+- Stricter protection of the home network.
+- `.gitignore` keeps private data out of Git.
+
+**Design and project**
+- Everything is in English.
+- Plain black and white, with an own cat mascot.
+- GPL-3.0 licence.
+- Tests on GitHub for every change: 21 server tests, 12 Markdown tests and a
+  58-step browser test.
+
+### First version – *Lokale AI*
 
 - Local chat through Ollama, file actions in an assigned folder, web search,
   memory, autonomous mode, automatic summarising, attachments and model
