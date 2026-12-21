@@ -580,6 +580,19 @@ class PromptLibrary(Base):
             s.prompts_add({"title": "", "body": ""})
 
 
+class Formatter(Base):
+    def test_format_python(self):
+        p = os.path.join(self.work, "m.py")
+        with open(p, "w") as f:
+            f.write("x=1\n")
+        out = s.run_tool("format", {}, folder=self.work, mode="free")
+        if "No formatter" in out:
+            self.skipTest("no Python formatter installed")
+        self.assertIn("done", out)
+        with open(p) as f:
+            self.assertEqual(f.read(), "x = 1\n")
+
+
 class RepoMap(Base):
     def test_lists_symbols(self):
         with open(os.path.join(self.work, "mod.py"), "w") as f:

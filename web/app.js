@@ -970,6 +970,7 @@ function toolLabel(name, a){
     edit_file:    "Edits " + (a.path || ""),
     apply_patch:  "Patches " + (a.path || "") + (Array.isArray(a.edits) ? ` (${a.edits.length} edits)` : ""),
     run_checks:   "Runs the project's linters and tests",
+    format:       "Formats code" + (a.path ? ": " + a.path : ""),
     git:          "git " + (a.action || "status"),
     git_commit:   "Commits: " + (a.message || ""),
     run_command:  "Runs: " + (a.command || ""),
@@ -1175,6 +1176,8 @@ const TOOLS_FOLDER = [
              items: {type: "object", properties: {old_text: {type: "string"}, new_text: {type: "string"}}, required: ["old_text", "new_text"]}}}, ["path", "edits"]),
   fn("run_checks", "Run the project's linters and tests in the work folder (auto-detected: ruff/pytest for Python, tsc/eslint for JS/TS, go vet, cargo check) and report pass/fail. Use it after changing code to catch problems and fix them.",
     {}, []),
+  fn("format", "Auto-format code in the work folder (a single file via path, or the whole project): ruff/black (Python), prettier (JS/TS/JSON/CSS/Markdown), gofmt (Go), rustfmt (Rust).",
+    {path: {type: "string", description: "A file or folder; leave out for the whole project"}}, []),
   fn("git", "Read and stage in the git repository of the work folder. action: 'status', 'diff' (optional path, staged:true), 'log' (count), 'show' (ref), 'branch' (name to create, or none to list), 'add' (paths).",
     {action: {type: "string", description: "status | diff | log | show | branch | add"}, path: {type: "string"}, ref: {type: "string"}, name: {type: "string"}, count: {type: "integer"}, staged: {type: "boolean"}, paths: {type: "array", items: {type: "string"}}}, ["action"]),
   fn("git_commit", "Make a git commit in the work folder. Stages all changes first unless staged_only is true.",
@@ -1241,7 +1244,7 @@ function toolList(){
     ...(expOn("root") ? TOOLS_ROOT : []), ...(expOn("models") ? TOOLS_MODELS : []),
     ...(expOn("mcp") ? (mcp.toolSchemas || []) : [])];
 }
-const CHANGES = new Set(["write_file", "edit_file", "apply_patch", "git_commit", "run_command", "create_tool", "delete_tool", "download_model", "delete_model"]);
+const CHANGES = new Set(["write_file", "edit_file", "apply_patch", "format", "git_commit", "run_command", "create_tool", "delete_tool", "download_model", "delete_model"]);
 // Even in autonomous mode the user is asked before these commands run.
 const RISKY = /(^|[\s;&|(`$])(sudo|su|pkexec|doas|rm|rmdir|shred|dd|mkfs(\.\w+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt|systemctl|kill|pkill|killall|truncate)(\s|$)|\bfind\b[^\n]*\s-delete\b|\bgit\s+(push|reset\s+--hard|clean|checkout\s+--)\b|\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z)?sh\b|>\s*\/dev\/(sd|nvme)|\bchmod\s+-R\b|\bchown\b|:\(\)\s*\{/i;
 // Text from web pages stays in the conversation and can contain hidden instructions for AI models
@@ -2276,7 +2279,7 @@ const POLICY_TOOLS = [
   ["run_command", "Run commands"], ["run_root_command", "Run as root"],
   ["write_file", "Write files"], ["edit_file", "Edit files"], ["apply_patch", "Patch files"],
   ["web_search", "Web search"], ["fetch_url", "Open web pages"], ["save_memory", "Save memories"],
-  ["semantic_search", "Semantic search"], ["git_commit", "Make git commits"], ["run_checks", "Run linters/tests"],
+  ["semantic_search", "Semantic search"], ["git_commit", "Make git commits"], ["run_checks", "Run linters/tests"], ["format", "Format code"],
 ];
 function drawToolPolicy(){
   const el = $("#toolPolicyList"); if(!el) return;

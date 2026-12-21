@@ -3,6 +3,20 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.24.0 – 21 December 2026
+
+**Auto-format.**
+
+- **`format`** tool: formats a file (via `path`) or the whole project with the
+  right formatter — ruff/black for Python, prettier for JS/TS/JSON/CSS/Markdown,
+  gofmt for Go, rustfmt/cargo fmt for Rust. It changes files, so it asks first in
+  Ask mode and is in the agent approval queue and Tool permissions. Runs in the
+  command sandbox.
+
+With this, the coding toolset is complete end to end: navigate (`repo_map`,
+`find_files`, `semantic_search`), edit (`apply_patch`), format, check
+(`run_checks`), and commit (`git` / `git_commit`).
+
 ## 1.23.0 – 21 December 2026
 
 **Codebase map.**

@@ -43,6 +43,7 @@ import shutil
 import signal
 import socket
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1063,6 +1064,49 @@ def tool_run_checks(base, args):
     return report
 
 
+def tool_format(base, args):
+    """Auto-format code in the work folder (a file via path, or the whole project): ruff/black for Python,
+    prettier for JS/TS/JSON/CSS/Markdown, gofmt for Go, rustfmt/cargo fmt for Rust."""
+    sandbox, network = args.get("_sandbox", True), bool(args.get("_network"))
+    target = str(args.get("path") or ".")
+    full = inside(base, target)
+    ext = os.path.splitext(full)[1].lower() if os.path.isfile(full) else None
+    rel = shlex.quote(os.path.relpath(full, base))
+    plan, p = [], os.path.join
+    pyx = ext == ".py" or (ext is None and _has_files(base, "*.py"))
+    if pyx:
+        if shutil.which("ruff"):
+            plan.append(("ruff format", f"ruff format {rel}"))
+        elif shutil.which("black"):
+            plan.append(("black", f"black -q {rel}"))
+    jsx = ext in (".js", ".jsx", ".ts", ".tsx", ".json", ".css", ".scss", ".md", ".html", ".yaml", ".yml") \
+        or (ext is None and os.path.isfile(p(base, "package.json")))
+    if jsx and shutil.which("npx"):
+        plan.append(("prettier", f"npx --no-install prettier --write {rel}"))
+    if ext == ".go" or (ext is None and os.path.isfile(p(base, "go.mod"))):
+        if shutil.which("gofmt"):
+            plan.append(("gofmt", f"gofmt -w {rel}"))
+    if ext == ".rs" or (ext is None and os.path.isfile(p(base, "Cargo.toml"))):
+        if ext is None and shutil.which("cargo"):
+            plan.append(("cargo fmt", "cargo fmt"))
+        elif shutil.which("rustfmt"):
+            plan.append(("rustfmt", f"rustfmt {rel}"))
+    if not plan:
+        return "No formatter is available for this (install ruff/black, prettier, gofmt or rustfmt)."
+    parts = []
+    for name, cmd in plan:
+        if sandbox:
+            if not sandbox_allowed():
+                parts.append(f"{name}: skipped (the command sandbox is not available here)")
+                continue
+            argv = sandbox_command(base, cmd, network)
+        else:
+            argv = ["bash", "-lc", cmd]
+        res = run_process(argv, base)
+        parts.append(f"{name}: " + ("done" if _git_ok(res) else "failed\n" + _git_text(res).strip()[:800]))
+    return "Formatted " + (os.path.relpath(full, base) if ext else "the project") + ":\n" + "\n".join(parts)
+
+
 def _git_run(base, git_args, sandbox, network=False):
     if not shutil.which("git"):
         raise ToolError("git is not installed on this computer.")
@@ -1784,6 +1828,7 @@ TOOLS = {
     "edit_file": tool_edit_file,
     "apply_patch": tool_apply_patch,
     "run_checks": tool_run_checks,
+    "format": tool_format,
     "git": tool_git,
     "git_commit": tool_git_commit,
     "run_command": tool_run_command,
@@ -1792,7 +1837,7 @@ TOOLS = {
     "save_memory": tool_save_memory,
 }
 FOLDER_TOOLS = {"list_files", "read_file", "search_files", "find_files", "repo_map", "semantic_search",
-                "write_file", "edit_file", "apply_patch", "run_checks", "git", "git_commit", "run_command"}
+                "write_file", "edit_file", "apply_patch", "run_checks", "format", "git", "git_commit", "run_command"}
 
 
 # ---------------------------------------------------------------------------
@@ -2246,7 +2291,7 @@ def _normalise_tasks(tasks):
 
 
 # Actions a background agent must get your approval for while it runs in "ask" mode.
-AGENT_APPROVAL_TOOLS = {"run_command", "run_root_command", "write_file", "edit_file", "apply_patch",
+AGENT_APPROVAL_TOOLS = {"run_command", "run_root_command", "write_file", "edit_file", "apply_patch", "format",
                         "git_commit", "delete_tool", "delete_model", "download_model"}
 
 
@@ -3231,7 +3276,7 @@ def run_tool(name, args, folder=None, mode="ask", command_network=False, searxng
         raise ToolError(f"The experiment '{EXPERIMENTS[EXPERIMENT_TOOLS[name]]}' is switched off.")
     if name == "web_search" and searxng:
         args["_searxng"] = str(searxng)
-    if name in ("run_command", "run_checks", "git", "git_commit"):
+    if name in ("run_command", "run_checks", "format", "git", "git_commit"):
         args["_sandbox"] = sandbox
         args["_network"] = network
     if name == "run_root_command":
