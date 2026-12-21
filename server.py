@@ -3034,6 +3034,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"gpu": gpu_memory()})
         if url.path == "/app/recommend":
             return self._json(200, recommend_model())
+        if url.path == "/app/update/check":
+            return self._json(200, update_check())
         if url.path == "/app/backups":
             return self._json(200, {"backups": auto_backups()})
         if url.path == "/app/browse":
@@ -3691,6 +3693,31 @@ def app_version():
     except OSError:
         pass
     return {"version": version, "notes": notes}
+
+
+def update_check():
+    """Compare the installed version with the VERSION file on GitHub. Only checks when online."""
+    current = app_version().get("version", "")
+    if offline():
+        return {"current": current, "latest": None, "newer": False, "offline": True}
+    try:
+        req = urllib.request.Request("https://raw.githubusercontent.com/katze6628/openkatzeAI/main/VERSION",
+                                     headers={"User-Agent": "OpenKatzeAI"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            latest = r.read().decode(errors="replace").strip()
+    except (urllib.error.URLError, OSError, ValueError):
+        return {"current": current, "latest": None, "newer": False}
+
+    def parts(v):
+        out = []
+        for x in (v or "").split("."):
+            try:
+                out.append(int(x))
+            except ValueError:
+                out.append(0)
+        return (out + [0, 0, 0])[:3]
+    newer = bool(latest) and bool(current) and parts(latest) > parts(current)
+    return {"current": current, "latest": latest, "newer": newer}
 
 
 def autostart(on=None):

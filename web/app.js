@@ -58,8 +58,26 @@ function load(key, fallback){ try{ const v = localStorage.getItem(key); return v
 function store(key, value){ try{ localStorage.setItem(key, JSON.stringify(value)); return true; }catch{ return false; } }
 
 const settings = Object.assign(
-  {mode: "ask", lang: "auto", ctx: 0, internet: true, offline: false, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}},
+  {mode: "ask", lang: "auto", ctx: 0, internet: true, offline: false, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}, theme: "system", accent: "default"},
   load("okai.settings", null) || {});
+const ACCENTS = {
+  default: null,
+  indigo:  {accent: "#4f7cff", grad: "linear-gradient(135deg,#4f7cff,#22d3ee)"},
+  violet:  {accent: "#7c5cff", grad: "linear-gradient(135deg,#7c5cff,#d946ef)"},
+  emerald: {accent: "#10b981", grad: "linear-gradient(135deg,#10b981,#22d3ee)"},
+  amber:   {accent: "#f59e0b", grad: "linear-gradient(135deg,#f59e0b,#f97316)"},
+  rose:    {accent: "#f43f5e", grad: "linear-gradient(135deg,#f43f5e,#f59e0b)"},
+  slate:   {accent: "#64748b", grad: "linear-gradient(135deg,#64748b,#94a3b8)"},
+};
+function applyAppearance(){
+  const root = document.documentElement;
+  if(settings.theme === "dark" || settings.theme === "light") root.setAttribute("data-theme", settings.theme);
+  else root.removeAttribute("data-theme");
+  const a = ACCENTS[settings.accent];
+  if(a){ root.style.setProperty("--accent", a.accent); root.style.setProperty("--accent-grad", a.grad); root.style.setProperty("--glow", `0 6px 22px ${a.accent}55`); }
+  else { root.style.removeProperty("--accent"); root.style.removeProperty("--accent-grad"); root.style.removeProperty("--glow"); }
+}
+applyAppearance();
 if(!MODES[settings.mode]) settings.mode = "ask";
 // ctx 0 = automatic (fits the graphics card). Once, switch the old default (16K) to automatic.
 if(!load("okai.ctxAuto", false)){ if(Number(settings.ctx) === 16384) settings.ctx = 0; store("okai.ctxAuto", true); }
@@ -905,6 +923,12 @@ function copy(text, button){
   if(navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => toast("Copying is not allowed by the browser."));
   else { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); done(); }
 }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function isTransient(msg){
+  // Temporary problems worth retrying; NOT "model not found", "does not support tools" or a cut-off call.
+  return /network|connect|dial|lookup|timeout|temporar|unavailable|reset|refused|fetch failed|load|502|503|504|ECONN|EPIPE|not running|try again/i.test(String(msg || ""))
+    && !/not found|no such model|does not support tools/i.test(String(msg || ""));
+}
 function saveText(name, text){
   const blob = new Blob([text], {type: "text/markdown;charset=utf-8"});
   const url = URL.createObjectURL(blob);
@@ -1277,7 +1301,7 @@ async function answer(model){
   if(typeof current.memory !== "string") current.memory = memoryCache;
   await getInfo(model);
   let withTools = can(model, "tools");
-  let finished = false, cuts = 0, recovered = false;
+  let finished = false, cuts = 0, recovered = false, retries = 0;
   try{
     const maxSteps = MAX_STEPS[settings.mode];   // 0 = no limit (autonomous / fully free)
     const recentCalls = [];                      // to spot a model stuck repeating the same action
@@ -1308,8 +1332,18 @@ async function answer(model){
           notice("This model cannot use files, the web or memory. It answers from its own knowledge only.");
           step--; continue;
         }
+        if(e.name !== "AbortError" && retries < 3 && isTransient(e.message)){
+          // A temporary hiccup (Ollama busy/loading, a dropped connection): wait and try again.
+          retries++;
+          const wait = 1000 * Math.pow(2, retries - 1);     // 1s, 2s, 4s
+          status(`Connection problem — retrying in ${Math.round(wait / 1000)}s… (${retries}/3)`);
+          current.messages.pop(); drawMessages();
+          await sleep(wait);
+          step--; continue;
+        }
         throw e;
       }
+      retries = 0;                                          // a good response resets the backoff
       let last = 0, raw = "", part_done_reason = "";
       for await (const part of lines(r)){
         if(part.error && withTools && cuts < 2 && recoverCut(part.error, m, i, model)){ cuts++; recovered = true; break; }
@@ -1685,12 +1719,95 @@ document.addEventListener("keydown", e => {
   const el = e.target || {};
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || "") || el.isContentEditable;
   const mod = e.ctrlKey || e.metaKey;
-  if(mod && (e.key === "k" || e.key === "K")){ e.preventDefault(); newChat(); $("#input").focus(); return; }
+  if(mod && (e.key === "k" || e.key === "K")){ e.preventDefault(); openPalette(); return; }
   if(mod && (e.key === "l" || e.key === "L")){ e.preventDefault(); $("#input").focus(); return; }
-  if(e.key === "Escape" && busy){ e.preventDefault(); stop(); return; }
+  if(e.key === "Escape" && busy && !$("#palette").open){ e.preventDefault(); stop(); return; }
   if(!typing && !mod && e.key === "/"){ e.preventDefault(); $("#input").focus(); return; }
   if(!typing && e.key === "?"){ e.preventDefault(); $("#helpDialog").showModal(); }
 });
+
+/* Command palette (Ctrl/⌘-K). */
+function paletteCommands(){
+  const cmds = [
+    {label: "New chat", key: "Ctrl K", run: () => { newChat(); $("#input").focus(); }},
+    {label: "Focus the message box", key: "/", run: () => $("#input").focus()},
+    {label: "Choose a model", run: () => $("#modelBtn").click()},
+    {label: "Choose the work folder", run: () => $("#folderBtn").click()},
+    {label: "Toggle web search", run: () => $("#webBtn").click()},
+    {label: "Open settings", run: () => openSettings()},
+    {label: "Appearance (theme & accent)", run: () => openSettings("secAppearance")},
+    {label: "Switch theme (system → dark → light)", run: () => { settings.theme = settings.theme === "system" ? "dark" : settings.theme === "dark" ? "light" : "system"; saveSettings(); applyAppearance(); drawAppearance(); toast("Theme: " + settings.theme); }},
+    {label: "Activity in this chat", run: () => openActivity()},
+    {label: "Keyboard shortcuts", key: "?", run: () => $("#helpDialog").showModal()},
+    {label: "Download last answer as Markdown", run: downloadLastAnswer},
+    {label: "Summarise this conversation", run: () => { if(current && current.messages.length >= 3){ summariseIfNeeded(settings.model, true).catch(e => toast(e.message)); } else toast("The conversation is too short to summarise."); }},
+  ];
+  if(!$("#agentBtn").hidden) cmds.splice(5, 0, {label: "Toggle agent mode", run: () => $("#agentBtn").click()});
+  return cmds;
+}
+let paletteSel = 0, paletteItems = [];
+function renderPalette(q){
+  const all = paletteCommands();
+  paletteItems = all.filter(c => c.label.toLowerCase().includes((q || "").toLowerCase()));
+  if(paletteSel >= paletteItems.length) paletteSel = 0;
+  $("#paletteList").innerHTML = paletteItems.map((c, i) =>
+    `<div class="pcmd${i === paletteSel ? " sel" : ""}" data-i="${i}"><span>${esc(c.label)}</span>${c.key ? `<span class="k">${esc(c.key)}</span>` : ""}</div>`).join("")
+    || `<div class="pcmd">No matching command.</div>`;
+  $("#paletteList").querySelectorAll("[data-i]").forEach(el => { el.onclick = () => runPalette(Number(el.dataset.i)); });
+}
+function runPalette(i){ const c = paletteItems[i]; $("#palette").close(); if(c && c.run) setTimeout(c.run, 0); }
+function openPalette(){
+  paletteSel = 0; $("#paletteInput").value = ""; renderPalette("");
+  $("#palette").showModal(); $("#paletteInput").focus();
+}
+$("#paletteInput").oninput = () => { paletteSel = 0; renderPalette($("#paletteInput").value); };
+$("#paletteInput").onkeydown = e => {
+  if(e.key === "ArrowDown"){ e.preventDefault(); paletteSel = Math.min(paletteSel + 1, paletteItems.length - 1); renderPalette($("#paletteInput").value); }
+  else if(e.key === "ArrowUp"){ e.preventDefault(); paletteSel = Math.max(paletteSel - 1, 0); renderPalette($("#paletteInput").value); }
+  else if(e.key === "Enter"){ e.preventDefault(); runPalette(paletteSel); }
+};
+$("#palette").addEventListener("click", e => { if(e.target === $("#palette")) $("#palette").close(); });
+
+function downloadLastAnswer(){
+  if(!current) return;
+  for(let i = current.messages.length - 1; i >= 0; i--){
+    const m = current.messages[i];
+    if(m.role === "assistant" && m.content){ saveText((current.title || "answer").replace(/[^\w.-]+/g, "-").slice(0, 60) + ".md", m.content); return; }
+  }
+  toast("No answer to download yet.");
+}
+
+/* Activity viewer: what the model (and agents) actually did in this chat. */
+function openActivity(){
+  const list = $("#activityList");
+  const rows = [];
+  (current ? current.messages : []).forEach(m => {
+    if(m.role === "assistant" && m.tool_calls){
+      m.tool_calls.forEach(c => { const f = c.function || c; rows.push({name: f.name, args: argsOf(c), status: "call"}); });
+    } else if(m.role === "tool"){
+      const err = /^Error/i.test(m.content || ""); const denied = m._denied;
+      rows.push({name: m.tool_name, args: m._args || {}, status: denied ? "denied" : err ? "error" : "ok", detail: (m.content || "").slice(0, 120)});
+    }
+  });
+  list.innerHTML = rows.length ? rows.map(r => {
+    const cls = r.status === "ok" ? "act-ok" : r.status === "denied" ? "act-deny" : r.status === "error" ? "act-err" : "";
+    return `<div class="activity-row"><span class="act-tag ${cls}">${esc(r.status)}</span><span>${esc(toolLabel(r.name, r.args))}</span></div>`;
+  }).join("") : `<p class="explain">No tools were used in this chat yet.</p>`;
+  $("#activityDialog").showModal();
+}
+
+/* Update check: the server compares the installed version with the one on GitHub (only when online). */
+async function checkUpdate(){
+  if(settings.offline) return;
+  try{
+    const u = await (await api("/app/update/check")).json();
+    if(u.newer && u.latest){
+      $("#updateBar").hidden = false;
+      $("#updateBar").innerHTML = `Update available: <b>${esc(u.latest)}</b> (you have ${esc(u.current || "")}). Update with <code>./start.sh --update</code>.<button id="updateDismiss">Dismiss</button>`;
+      $("#updateDismiss").onclick = () => { $("#updateBar").hidden = true; };
+    }
+  }catch{}
+}
 
 /* Health lights: is Ollama answering, and is the local search engine up? */
 async function checkHealth(){
@@ -1907,6 +2024,24 @@ $("#wizGo").onclick = () => wizPull($("#wizModel").value, true);
 $("#wizEmbed") && ($("#wizEmbed").onclick = () => wizPull("nomic-embed-text", false));
 $("#wizVision") && ($("#wizVision").onclick = () => wizPull("moondream", false));
 $("#wizSkip").onclick = () => { if(wizAborter) wizAborter.abort(); };
+/* Appearance: theme + accent colour. */
+function drawAppearance(){
+  const t = $("#optTheme"); if(t) t.value = settings.theme || "system";
+  const box = $("#accentSwatches"); if(!box) return;
+  box.innerHTML = "";
+  Object.keys(ACCENTS).forEach(key => {
+    const a = ACCENTS[key];
+    const b = document.createElement("button");
+    b.className = "swatch" + (settings.accent === key ? " on" : "");
+    b.title = key;
+    b.style.background = a ? a.grad : "var(--surface2)";
+    b.textContent = a ? "" : "default";
+    b.onclick = () => { settings.accent = key; saveSettings(); applyAppearance(); drawAppearance(); };
+    box.appendChild(b);
+  });
+}
+if($("#optTheme")) $("#optTheme").onchange = e => { settings.theme = e.target.value; saveSettings(); applyAppearance(); };
+drawAppearance();
 $("#optLang").onchange = e => { settings.lang = e.target.value; saveSettings(); };
 $("#optCmdNet").onchange = e => { settings.commandNetwork = e.target.checked; saveSettings(); };
 $("#optCtx").onchange = e => { settings.ctx = Number(e.target.value); saveSettings(); drawMeter(); loaded = []; preload(settings.model); };
@@ -2511,6 +2646,7 @@ document.addEventListener("keydown", e => {
   showWhatIsNew();
   loadExperiments();
   checkHealth();
+  checkUpdate();
   if(!models.length && !status.text().startsWith("Error:")) openWizard();
   else warmUp();     // so the first answer does not have to wait for loading
   $("#input").focus();

@@ -3,6 +3,23 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.16.0 – 21 December 2026
+
+**Comfort, control and resilience.**
+
+- **Themes & accent colour.** Settings → Appearance: Follow system / Dark /
+  Light, plus a choice of accent colours. The design updates live.
+- **Command palette** (Ctrl/⌘-K): search and run common actions — new chat,
+  choose model, folder, theme, activity, and more — by keyboard.
+- **Update notice.** A banner appears when a newer version is on GitHub, with the
+  one-line update command (checked server-side, only when online; `/app/update/check`).
+- **Automatic retry.** A temporary hiccup during an answer (Ollama busy or a
+  dropped connection) now retries with backoff (1s, 2s, 4s) instead of failing,
+  the same way agents already do.
+- **Activity viewer.** See exactly what the model (or an agent) did in a chat —
+  each tool action with its target and whether it succeeded, was denied, or
+  errored (open it from the command palette).
+
 ## 1.15.0 – 21 December 2026
 
 **Lots of small things that make it easier to use.**
