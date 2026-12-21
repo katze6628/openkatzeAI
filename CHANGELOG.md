@@ -3,6 +3,21 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.17.0 – 21 December 2026
+
+**A prompt library and a plugin directory.**
+
+- **Prompt / persona library** (button in the sidebar, or the command palette):
+  save, search, edit and delete reusable prompts. **Use** drops one into the
+  message box; **Persona** makes it guide your chats. Starts with a few useful
+  ones. Stored privately on this computer (`/app/prompts`).
+- **Plugin directory** for MCP connectors: Settings → Experimental → External
+  tool servers now shows a catalog — Filesystem, GitHub, Fetch, Time, Memory,
+  Slack, Notion, Brave Search, PostgreSQL, GitLab, Google Drive, SQLite. One
+  click fills in the command and shows any token fields; the token is stored
+  privately and passed to the plugin. Plugins add tools only — your AI model
+  stays local.
+
 ## 1.16.0 – 21 December 2026
 
 **Comfort, control and resilience.**

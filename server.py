@@ -2123,6 +2123,59 @@ def agent_start(req):
     return agent_public(job)
 
 
+def prompts_path():
+    return os.path.join(STATE_DIR, "prompts.json")
+
+
+PROMPT_DEFAULTS = [
+    {"id": "p-review", "title": "Code reviewer", "tags": ["code"],
+     "body": "Review the code I share for bugs, clarity and edge cases. Be concrete: point to the exact line, explain the risk, and suggest a fix."},
+    {"id": "p-email", "title": "Professional email", "tags": ["writing"],
+     "body": "Help me write a clear, friendly and professional email. Ask for the key points if they are missing, then draft it with a subject line."},
+    {"id": "p-summary", "title": "Summarise a document", "tags": ["writing"],
+     "body": "Summarise the text or file I give you: three sentences, then the key points as a short list, then any action items."},
+    {"id": "p-explain", "title": "Explain simply", "tags": ["learning"],
+     "body": "Explain the topic I ask about simply, with a short everyday analogy, then a little more depth. Avoid jargon unless you define it."},
+]
+
+
+def prompts_load():
+    try:
+        with open(prompts_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return [dict(p) for p in PROMPT_DEFAULTS]           # first run: start with a few useful ones
+
+
+def prompts_save(items):
+    try:
+        private_dir(STATE_DIR)
+        safe_write(prompts_path(), json.dumps(items, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+
+
+def prompts_add(req):
+    title = str(req.get("title") or "").strip()
+    body = str(req.get("body") or "").strip()
+    if not title or not body:
+        raise ToolError("Give the prompt a title and a body.")
+    pid = str(req.get("id") or "").strip() or "p-" + secrets.token_hex(5)
+    tags = req.get("tags") if isinstance(req.get("tags"), list) else []
+    item = {"id": pid, "title": title[:120], "body": body, "tags": [str(t)[:30] for t in tags][:8]}
+    items = [p for p in prompts_load() if p.get("id") != pid] + [item]
+    prompts_save(items)
+    return items
+
+
+def prompts_remove(pid):
+    prompts_save([p for p in prompts_load() if p.get("id") != pid])
+    return prompts_load()
+
+
 def _schedules_load():
     try:
         with open(schedules_path(), encoding="utf-8") as f:
@@ -3049,6 +3102,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     "starting" if LocalSearch.installed() else "none"})
         if url.path == "/app/schedules":
             return self._json(200, {"schedules": _schedules_load()})
+        if url.path == "/app/prompts":
+            return self._json(200, {"prompts": prompts_load()})
         if url.path == "/app/mcp":
             return self._json(200, mcp_status())
         if url.path == "/app/conversations":
@@ -3152,6 +3207,14 @@ class Handler(SimpleHTTPRequestHandler):
             LocalSearch.stop()
             LocalSearch.start()
             return self._json(200, {"ok": True})
+        if self.path == "/app/prompts":
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            return self._json(200, {"prompts": prompts_add(req if isinstance(req, dict) else {})})
+        if self.path.startswith("/app/prompts/") and self.path.endswith("/delete"):
+            return self._json(200, {"prompts": prompts_remove(self.path.split("/")[3])})
         if self.path.startswith("/app/experiments") or self.path.startswith("/app/agents") or self.path.startswith("/app/root") \
                 or self.path.startswith("/app/browser") or self.path.startswith("/app/tools/") \
                 or self.path.startswith("/app/schedules") or self.path.startswith("/app/mcp"):

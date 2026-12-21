@@ -69,6 +69,21 @@ const ACCENTS = {
   rose:    {accent: "#f43f5e", grad: "linear-gradient(135deg,#f43f5e,#f59e0b)"},
   slate:   {accent: "#64748b", grad: "linear-gradient(135deg,#64748b,#94a3b8)"},
 };
+// A small directory of MCP "plugins" (tool/data connectors). They add tools only — your AI model stays local.
+const MCP_CATALOG = [
+  {id: "filesystem", name: "Filesystem", desc: "Read and write files in a folder you choose.", cmd: "npx", args: "-y @modelcontextprotocol/server-filesystem {FOLDER}", env: []},
+  {id: "github", name: "GitHub", desc: "Search, read and update repositories, issues and PRs.", cmd: "npx", args: "-y @modelcontextprotocol/server-github", env: [{key: "GITHUB_PERSONAL_ACCESS_TOKEN", label: "GitHub token"}]},
+  {id: "fetch", name: "Fetch web page", desc: "Fetch a web page and give the model its text.", cmd: "uvx", args: "mcp-server-fetch", env: []},
+  {id: "time", name: "Time", desc: "Current time and time-zone conversions.", cmd: "uvx", args: "mcp-server-time", env: []},
+  {id: "memory", name: "Memory", desc: "A knowledge graph the model can store facts in.", cmd: "npx", args: "-y @modelcontextprotocol/server-memory", env: []},
+  {id: "slack", name: "Slack", desc: "Read channels and send messages.", cmd: "npx", args: "-y @modelcontextprotocol/server-slack", env: [{key: "SLACK_BOT_TOKEN", label: "Slack bot token"}, {key: "SLACK_TEAM_ID", label: "Team ID"}]},
+  {id: "notion", name: "Notion", desc: "Search and update your Notion workspace.", cmd: "npx", args: "-y @notionhq/notion-mcp-server", env: [{key: "NOTION_TOKEN", label: "Notion integration token"}]},
+  {id: "brave", name: "Brave Search", desc: "Web search via the Brave API.", cmd: "npx", args: "-y @modelcontextprotocol/server-brave-search", env: [{key: "BRAVE_API_KEY", label: "Brave API key"}]},
+  {id: "postgres", name: "PostgreSQL", desc: "Query a Postgres database (read-only).", cmd: "npx", args: "-y @modelcontextprotocol/server-postgres {URL}", env: []},
+  {id: "gitlab", name: "GitLab", desc: "Projects, issues and merge requests.", cmd: "npx", args: "-y @modelcontextprotocol/server-gitlab", env: [{key: "GITLAB_PERSONAL_ACCESS_TOKEN", label: "GitLab token"}]},
+  {id: "gdrive", name: "Google Drive", desc: "Search and read Drive files. Needs Google OAuth credentials (see docs).", cmd: "npx", args: "-y @modelcontextprotocol/server-gdrive", env: [{key: "GDRIVE_CREDENTIALS_PATH", label: "Path to credentials JSON"}]},
+  {id: "sqlite", name: "SQLite", desc: "Query a local SQLite database file.", cmd: "uvx", args: "mcp-server-sqlite --db-path {PATH}", env: []},
+];
 function applyAppearance(){
   const root = document.documentElement;
   if(settings.theme === "dark" || settings.theme === "light") root.setAttribute("data-theme", settings.theme);
@@ -1737,6 +1752,7 @@ function paletteCommands(){
     {label: "Open settings", run: () => openSettings()},
     {label: "Appearance (theme & accent)", run: () => openSettings("secAppearance")},
     {label: "Switch theme (system → dark → light)", run: () => { settings.theme = settings.theme === "system" ? "dark" : settings.theme === "dark" ? "light" : "system"; saveSettings(); applyAppearance(); drawAppearance(); toast("Theme: " + settings.theme); }},
+    {label: "Prompt library", run: () => openLibrary()},
     {label: "Activity in this chat", run: () => openActivity()},
     {label: "Keyboard shortcuts", key: "?", run: () => $("#helpDialog").showModal()},
     {label: "Download last answer as Markdown", run: downloadLastAnswer},
@@ -1767,6 +1783,46 @@ $("#paletteInput").onkeydown = e => {
   else if(e.key === "Enter"){ e.preventDefault(); runPalette(paletteSel); }
 };
 $("#palette").addEventListener("click", e => { if(e.target === $("#palette")) $("#palette").close(); });
+
+/* Prompt / persona library with search. */
+let prompts = [];
+async function openLibrary(){
+  try{ prompts = (await (await api("/app/prompts")).json()).prompts || []; }catch(e){ toast(e.message); }
+  $("#libSearch").value = ""; libClearForm(); renderLibrary("");
+  $("#libraryDialog").showModal(); $("#libSearch").focus();
+}
+function renderLibrary(q){
+  q = (q || "").toLowerCase();
+  const items = prompts.filter(p => !q || (p.title + " " + p.body + " " + (p.tags || []).join(" ")).toLowerCase().includes(q));
+  $("#libList").innerHTML = items.length ? items.map(p =>
+    `<div class="bk" style="flex-direction:column;align-items:stretch;gap:6px">
+      <div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(p.title)}</b>
+        <span style="white-space:nowrap">
+          <button class="btn small" data-use="${esc(p.id)}">Use</button>
+          <button class="btn small" data-persona="${esc(p.id)}">Persona</button>
+          <button class="btn small" data-edit="${esc(p.id)}">Edit</button>
+          <button class="btn small" data-del="${esc(p.id)}">Delete</button></span></div>
+      <span class="explain" style="margin:0">${esc((p.body || "").slice(0, 160))}${p.body && p.body.length > 160 ? "…" : ""}</span>
+      ${(p.tags || []).length ? `<span class="explain" style="margin:0">#${(p.tags || []).map(esc).join(" #")}</span>` : ""}
+    </div>`).join("") : `<p class="explain">No prompts found. Add one below.</p>`;
+  const byId = id => prompts.find(p => p.id === id);
+  $("#libList").querySelectorAll("[data-use]").forEach(b => b.onclick = () => { const p = byId(b.dataset.use); if(p){ const box = $("#input"); box.value = (box.value ? box.value + "\n\n" : "") + p.body; autosize(); } $("#libraryDialog").close(); $("#input").focus(); });
+  $("#libList").querySelectorAll("[data-persona]").forEach(b => b.onclick = () => { const p = byId(b.dataset.persona); if(p){ settings.instructions = p.body; saveSettings(); if($("#optInstructions")) $("#optInstructions").value = p.body; toast(`Persona "${p.title}" set — it guides new chats.`, 6000); } });
+  $("#libList").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => { const p = byId(b.dataset.edit); if(!p) return; $("#libId").value = p.id; $("#libTitle").value = p.title; $("#libBody").value = p.body; $("#libTags").value = (p.tags || []).join(", "); $("#libAddTitle").textContent = "Edit prompt"; $("#libAddSec").open = true; });
+  $("#libList").querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { if(!confirm("Delete this prompt?")) return; try{ prompts = (await (await api(`/app/prompts/${b.dataset.del}/delete`, {method: "POST"})).json()).prompts || []; }catch(e){ toast(e.message); } renderLibrary($("#libSearch").value); });
+}
+function libClearForm(){ $("#libId").value = ""; $("#libTitle").value = ""; $("#libBody").value = ""; $("#libTags").value = ""; $("#libAddTitle").textContent = "Add a prompt"; }
+$("#libSearch").oninput = () => renderLibrary($("#libSearch").value);
+$("#libClear").onclick = libClearForm;
+$("#libSave").onclick = async () => {
+  const title = $("#libTitle").value.trim(), body = $("#libBody").value.trim();
+  if(!title || !body){ toast("Give a title and a body."); return; }
+  const tags = $("#libTags").value.split(",").map(t => t.trim()).filter(Boolean);
+  try{ prompts = (await (await api("/app/prompts", {method: "POST", body: JSON.stringify({id: $("#libId").value || undefined, title, body, tags})})).json()).prompts || []; }
+  catch(e){ toast(e.message); return; }
+  libClearForm(); renderLibrary($("#libSearch").value); toast("Saved.");
+};
+$("#libraryBtn") && ($("#libraryBtn").onclick = openLibrary);
 
 function downloadLastAnswer(){
   if(!current) return;
@@ -2242,30 +2298,32 @@ function drawExperiments(){
         return `<div class="bk"><span><code>${esc(sv.name)}</code> — ${state}<br><span class="explain">${esc(sv.command)} ${esc((sv.args || []).join(" "))}</span></span>`
           + `<button class="btn" data-mcpdel="${esc(sv.name)}">Remove</button></div>`;
       }).join("");
-      extra.innerHTML = (list2 || `<span class="explain">No tool servers yet. Add one below (for example a GitHub or filesystem MCP server).</span>`)
-        + `<div class="agentask" style="margin-top:8px">`
-        + `<input class="agentans" id="mcpName" placeholder="name (e.g. github)" style="min-width:110px">`
-        + `<input class="agentans" id="mcpCmd" placeholder="command (e.g. npx)" style="min-width:120px">`
-        + `<input class="agentans" id="mcpArgs" placeholder="arguments (space-separated)" style="flex:1;min-width:160px">`
-        + `<button class="btn" id="mcpAdd">Add &amp; connect</button>`
-        + `<button class="btn" id="mcpReconnect">Reconnect all</button></div>`
-        + `<div style="margin-top:6px"><span class="explain">Quick add: </span>`
-        + `<button class="btn small" data-mcpex="github">GitHub</button> `
-        + `<button class="btn small" data-mcpex="files">Filesystem</button> `
-        + `<button class="btn small" data-mcpex="time">Time</button> `
-        + `<button class="btn small" data-mcpex="fetch">Fetch web page</button></div>`
-        + `<span class="explain">Tokens or keys go in the command's environment (set them where you start OpenKatzeAI). MCP adds tools only; your AI model stays local.</span>`;
-      const MCP_EX = {
-        github: {name: "github", cmd: "npx", args: "-y @modelcontextprotocol/server-github", hint: "Set GITHUB_PERSONAL_ACCESS_TOKEN in the environment where you start OpenKatzeAI, then click Add & connect."},
-        files: {name: "files", cmd: "npx", args: "-y @modelcontextprotocol/server-filesystem " + (settings.folder || "/path/to/folder"), hint: settings.folder ? "" : "Replace /path/to/folder with a real folder, then Add & connect."},
-        time: {name: "time", cmd: "uvx", args: "mcp-server-time", hint: ""},
-        fetch: {name: "fetch", cmd: "uvx", args: "mcp-server-fetch", hint: ""},
-      };
-      extra.querySelectorAll("[data-mcpex]").forEach(b => b.onclick = () => {
-        const x = MCP_EX[b.dataset.mcpex];
-        $("#mcpName").value = x.name; $("#mcpCmd").value = x.cmd; $("#mcpArgs").value = x.args;
-        if(x.hint) toast(x.hint, 9000);
-      });
+      const catalog = `<div class="explain" style="margin-top:4px">Plugins — tool &amp; data connectors (your AI model stays local)</div>`
+        + `<div id="mcpCatalog">` + MCP_CATALOG.map(pl =>
+            `<div class="bk"><span><b>${esc(pl.name)}</b><br><span class="explain" style="margin:0">${esc(pl.desc)}</span></span>`
+            + `<button class="btn small" data-mcppl="${esc(pl.id)}">Add</button></div>`).join("") + `</div>`;
+      extra.innerHTML = (list2 ? `<div class="explain">Connected</div>` + list2 : "")
+        + catalog
+        + `<div class="explain" style="margin-top:10px">Configure</div>`
+        + `<div class="agentask" style="margin-top:4px">`
+        + `<input class="agentans" id="mcpName" placeholder="name (e.g. github)" style="min-width:100px">`
+        + `<input class="agentans" id="mcpCmd" placeholder="command" style="min-width:90px">`
+        + `<input class="agentans" id="mcpArgs" placeholder="arguments (space-separated)" style="flex:1;min-width:160px"></div>`
+        + `<div id="mcpEnv"></div>`
+        + `<div class="row2" style="margin-top:6px;justify-content:flex-end"><button class="btn" id="mcpReconnect">Reconnect all</button><button class="btn primary" id="mcpAdd">Add &amp; connect</button></div>`
+        + `<span class="explain">A plugin runs as a program on this computer with your rights; only add ones you trust. Tokens are stored privately on this computer and passed to the plugin. Needs <code>npx</code> (Node) or <code>uvx</code> (Python) for most plugins.</span>`;
+      let mcpEnvKeys = [];
+      function fillPlugin(pl){
+        $("#mcpName").value = pl.id;
+        $("#mcpCmd").value = pl.cmd;
+        $("#mcpArgs").value = pl.args.replace("{FOLDER}", settings.folder || "/path/to/folder");
+        mcpEnvKeys = (pl.env || []).map(e => e.key);
+        $("#mcpEnv").innerHTML = (pl.env || []).map(e =>
+          `<div class="agentask" style="margin-top:6px"><span style="min-width:120px">${esc(e.label)}</span>`
+          + `<input class="agentans" data-envkey="${esc(e.key)}" type="password" placeholder="${esc(e.key)}"></div>`).join("");
+        if(/\{URL\}|\{PATH\}|\/path\/to\//.test($("#mcpArgs").value)) toast("Fill in the path or URL in the arguments, then Add & connect.", 8000);
+      }
+      extra.querySelectorAll("[data-mcppl]").forEach(b => b.onclick = () => fillPlugin(MCP_CATALOG.find(p => p.id === b.dataset.mcppl)));
       extra.querySelectorAll("[data-mcpdel]").forEach(b => b.onclick = async () => {
         await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "remove", name: b.dataset.mcpdel})}).catch(e => toast(e.message));
         loadExperiments();
@@ -2274,7 +2332,9 @@ function drawExperiments(){
         const name = $("#mcpName").value.trim(), command = $("#mcpCmd").value.trim();
         const args = $("#mcpArgs").value.trim() ? $("#mcpArgs").value.trim().split(/\s+/) : [];
         if(!name || !command){ toast("Give a name and a command."); return; }
-        try{ await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "add", name, command, args})}); }
+        const env = {};
+        extra.querySelectorAll("[data-envkey]").forEach(i => { if(i.value.trim()) env[i.dataset.envkey] = i.value.trim(); });
+        try{ await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "add", name, command, args, env})}); }
         catch(e){ toast(e.message, 8000); }
         loadExperiments();
       };

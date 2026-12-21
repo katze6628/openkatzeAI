@@ -14,7 +14,7 @@
   <button id="newChat" class="btn primary" title="New chat (Ctrl+Shift+O)">New chat</button>
   <input id="searchChats" type="search" placeholder="Search conversations… (Ctrl+K)" spellcheck="false">
   <div id="chatList"></div>
-  <div class="bottom"><button id="settingsBtn" class="btn">Settings and models</button><button id="quitBtn" class="btn" title="Stops OpenKatzeAI and the local search engine, and frees the graphics card">Stop OpenKatzeAI</button></div>
+  <div class="bottom"><button id="libraryBtn" class="btn">Prompt library</button><button id="settingsBtn" class="btn">Settings and models</button><button id="quitBtn" class="btn" title="Stops OpenKatzeAI and the local search engine, and frees the graphics card">Stop OpenKatzeAI</button></div>
 </aside>
 
 <main>
@@ -56,6 +56,20 @@
 <div id="toast"></div>
 <div id="popup" class="popup" hidden></div>
 <dialog id="imageDialog"><img alt=""></dialog>
+<dialog id="libraryDialog">
+  <div class="dhead"><h2>Prompt library</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <input id="libSearch" placeholder="Search prompts…" autocomplete="off" spellcheck="false">
+    <div id="libList" style="margin-top:8px"></div>
+    <details class="section" id="libAddSec" style="margin-top:10px"><summary id="libAddTitle">Add a prompt</summary>
+      <input id="libId" type="hidden">
+      <input id="libTitle" placeholder="Title (e.g. Code reviewer)" style="margin-top:6px">
+      <textarea id="libBody" placeholder="The prompt or persona text…" style="min-height:90px;margin-top:6px"></textarea>
+      <input id="libTags" placeholder="tags, comma separated" style="margin-top:6px">
+      <div class="row2" style="justify-content:flex-end;margin-top:8px"><button class="btn" id="libClear">Clear</button><button class="btn primary" id="libSave">Save</button></div>
+    </details>
+  </div>
+</dialog>
 <dialog id="palette"><div class="palette-box">
   <input id="paletteInput" placeholder="Type a command…" autocomplete="off" spellcheck="false">
   <div id="paletteList"></div>
