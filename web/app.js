@@ -291,7 +291,154 @@ function list(items){
   return out;
 }
 function codeBlock(code, lang){
+  const l = (lang || "").toLowerCase();
+  if(l === "mermaid" || l === "csv" || l === "tsv")
+    return `<div class="rich" data-kind="${l}" data-src="${esc(code)}"></div>`;
   return `<div class="code"><div class="code-head"><span>${esc(lang || "text")}</span><button data-copy>Copy</button></div><pre><code>${highlight(code, lang)}</code></pre></div>`;
+}
+
+/* After a finished answer is in the DOM: render maths, diagrams, CSV tables and make tables sortable. */
+function enhance(root){
+  try{ renderRichBlocks(root); }catch(e){}
+  try{ if(window.katex) renderMath(root); }catch(e){}
+  try{ makeTablesSortable(root); }catch(e){}
+}
+function renderRichBlocks(root){
+  root.querySelectorAll(".rich[data-src]").forEach(el => {
+    const kind = el.dataset.kind, src = el.dataset.src;
+    el.removeAttribute("data-src");
+    if(kind === "mermaid"){
+      const svg = flowchartSVG(src);
+      el.outerHTML = svg || `<div class="code"><div class="code-head"><span>mermaid (diagram)</span><button data-copy>Copy</button></div><pre><code>${esc(src)}</code></pre></div>`;
+    } else { el.outerHTML = csvTable(src, kind === "tsv" ? "\t" : ","); }
+  });
+}
+const MATH_RX = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$(?!\s)((?:[^$\n]|\\\$)+?)(?<!\s)\$/g;
+function renderMath(root){
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: n => (n.parentElement && n.parentElement.closest("code,pre,.rich,.katex")) ? NodeFilter.FILTER_REJECT
+      : (/\$|\\\(|\\\[/.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT)
+  });
+  const todo = []; let n; while((n = walk.nextNode())) todo.push(n);
+  for(const node of todo){
+    const text = node.nodeValue; let last = 0, m; const frag = document.createDocumentFragment(); let any = false;
+    MATH_RX.lastIndex = 0;
+    while((m = MATH_RX.exec(text))){
+      const display = m[1] != null || m[2] != null;
+      const expr = m[1] ?? m[2] ?? m[3] ?? m[4];
+      if(m[4] != null && !/[\\^_{}=+\/]|[A-Za-z]/.test(expr)) continue;   // skip plain "$5" currency-like
+      if(m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const span = document.createElement("span");
+      try{ span.innerHTML = window.katex.renderToString(expr, {displayMode: display, throwOnError: false}); }
+      catch{ span.textContent = m[0]; }
+      frag.appendChild(span); last = m.index + m[0].length; any = true;
+    }
+    if(any){ if(last < text.length) frag.appendChild(document.createTextNode(text.slice(last))); node.parentNode.replaceChild(frag, node); }
+  }
+}
+function parseCsv(text, sep){
+  const rows = []; let row = [], cell = "", q = false;
+  for(let i = 0; i < text.length; i++){
+    const c = text[i];
+    if(q){ if(c === '"'){ if(text[i + 1] === '"'){ cell += '"'; i++; } else q = false; } else cell += c; }
+    else if(c === '"') q = true;
+    else if(c === sep){ row.push(cell); cell = ""; }
+    else if(c === "\n"){ row.push(cell); rows.push(row); row = []; cell = ""; }
+    else if(c !== "\r") cell += c;
+  }
+  if(cell !== "" || row.length){ row.push(cell); rows.push(row); }
+  return rows.filter(r => r.length && r.some(x => x.trim() !== ""));
+}
+function csvTable(text, sep){
+  const rows = parseCsv(text, sep);
+  if(rows.length < 1) return codeBlock(text, "csv");
+  const head = rows[0], body = rows.slice(1);
+  const th = head.map(h => `<th>${esc(h)}</th>`).join("");
+  const tb = body.map(r => "<tr>" + head.map((_, k) => `<td>${esc(r[k] || "")}</td>`).join("") + "</tr>").join("");
+  return `<div class="table"><table class="sortable"><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`;
+}
+function makeTablesSortable(root){
+  root.querySelectorAll(".content table, table.sortable").forEach(tb => {
+    const ths = tb.tHead && tb.tHead.rows[0] ? [...tb.tHead.rows[0].cells] : [];
+    ths.forEach((th, col) => {
+      th.classList.add("th-sort");
+      th.onclick = () => {
+        const body = tb.tBodies[0]; if(!body) return;
+        const rows = [...body.rows];
+        const dir = th._dir = th._dir === 1 ? -1 : 1;
+        ths.forEach(o => { if(o !== th) o.removeAttribute("data-sort"); });
+        th.setAttribute("data-sort", dir === 1 ? "asc" : "desc");
+        const num = rows.every(r => r.cells[col] && (r.cells[col].textContent.trim() === "" || !isNaN(parseFloat(r.cells[col].textContent.replace(/[,%$€\s]/g, "")))));
+        rows.sort((a, b) => {
+          const x = (a.cells[col] || {}).textContent || "", y = (b.cells[col] || {}).textContent || "";
+          return dir * (num ? (parseFloat(x.replace(/[,%$€\s]/g, "")) || 0) - (parseFloat(y.replace(/[,%$€\s]/g, "")) || 0) : x.localeCompare(y));
+        });
+        rows.forEach(r => body.appendChild(r));
+      };
+    });
+  });
+}
+/* A small, dependency-free renderer for simple Mermaid flowcharts (graph/flowchart TD|LR, A-->B). */
+function flowchartSVG(src){
+  const lines = src.split("\n").map(l => l.trim()).filter(Boolean);
+  const first = (lines[0] || "").toLowerCase();
+  const mFirst = first.match(/^(graph|flowchart)\s+(td|tb|lr|rl)?/);
+  if(!mFirst) return "";                                   // only simple flowcharts; anything else falls back to code
+  const lr = /lr|rl/.test(mFirst[2] || "td");
+  const nodes = new Map(); const edges = [];
+  const label = (id, raw) => { if(!nodes.has(id)) nodes.set(id, {id, label: raw || id, order: nodes.size}); else if(raw) nodes.get(id).label = raw; };
+  const token = /([A-Za-z0-9_]+)(?:\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})?/;
+  for(const ln of lines.slice(1)){
+    const parts = ln.split(/-->|---|==>/);
+    if(parts.length < 2){ const t = ln.match(token); if(t) label(t[1], t[2] || t[3] || t[4]); continue; }
+    let prev = null;
+    for(let seg of parts){
+      seg = seg.replace(/^\|[^|]*\|/, "").trim();          // drop edge |labels|
+      const t = seg.match(token); if(!t) continue;
+      label(t[1], t[2] || t[3] || t[4]);
+      if(prev) edges.push([prev, t[1]]);
+      prev = t[1];
+    }
+  }
+  if(!nodes.size) return "";
+  // Layer nodes by longest distance from a root (no incoming edge).
+  const incoming = new Map([...nodes.keys()].map(k => [k, 0]));
+  edges.forEach(([, b]) => incoming.set(b, (incoming.get(b) || 0) + 1));
+  const layer = new Map(); const q = [];
+  [...nodes.keys()].forEach(k => { if(!incoming.get(k)){ layer.set(k, 0); q.push(k); } });
+  if(!q.length){ const k0 = nodes.keys().next().value; layer.set(k0, 0); q.push(k0); }
+  let guard = 0;
+  while(q.length && guard++ < 1000){
+    const k = q.shift();
+    edges.filter(e => e[0] === k).forEach(([, b]) => { const nl = layer.get(k) + 1; if(nl > (layer.get(b) ?? -1)){ layer.set(b, nl); q.push(b); } });
+  }
+  [...nodes.keys()].forEach(k => { if(!layer.has(k)) layer.set(k, 0); });
+  const byLayer = {}; [...nodes.values()].sort((a, b) => a.order - b.order).forEach(n => { const L = layer.get(n.id); (byLayer[L] = byLayer[L] || []).push(n); });
+  const NW = 150, NH = 46, GX = 40, GY = 46;
+  const pos = new Map(); let maxCols = 0;
+  Object.keys(byLayer).forEach(L => { maxCols = Math.max(maxCols, byLayer[L].length); });
+  const layers = Object.keys(byLayer).map(Number).sort((a, b) => a - b);
+  layers.forEach(L => byLayer[L].forEach((n, i) => {
+    const across = i * (NW + GX), down = L * (NH + GY);
+    pos.set(n.id, lr ? {x: down, y: across} : {x: across, y: down});
+  }));
+  const W = (lr ? layers.length * (NW + GX) : maxCols * (NW + GX)) + 20;
+  const H = (lr ? maxCols * (NH + GY) : layers.length * (NH + GY)) + 20;
+  const esc2 = s => esc(String(s));
+  let svg = `<svg class="flow" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">`
+    + `<defs><marker id="fa" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 z" fill="currentColor"/></marker></defs>`;
+  for(const [a, b] of edges){
+    const p = pos.get(a), c = pos.get(b); if(!p || !c) continue;
+    const x1 = p.x + NW / 2, y1 = p.y + NH, x2 = c.x + NW / 2, y2 = c.y;
+    const sx = lr ? p.x + NW : x1, sy = lr ? p.y + NH / 2 : y1, ex = lr ? c.x : x2, ey = lr ? c.y + NH / 2 : y2;
+    svg += `<path class="flow-edge" d="M${sx},${sy} C${(sx + ex) / 2},${sy} ${(sx + ex) / 2},${ey} ${ex},${ey}" fill="none" marker-end="url(#fa)"/>`;
+  }
+  for(const n of nodes.values()){
+    const p = pos.get(n.id); if(!p) continue;
+    svg += `<g class="flow-node" transform="translate(${p.x},${p.y})"><rect width="${NW}" height="${NH}" rx="10"/>`
+      + `<text x="${NW / 2}" y="${NH / 2}" dominant-baseline="middle" text-anchor="middle">${esc2(n.label).slice(0, 40)}</text></g>`;
+  }
+  return svg + `</svg>`;
 }
 
 /* Syntax colouring: one combined regular expression per language. */
@@ -875,6 +1022,7 @@ function fillMessage(d, m, i){
     }
     if(m._error) html += `<div class="error">${esc(m._error)}</div>`;
     d.innerHTML = html;
+    if(!m._live && m.content) enhance(d);
     if(m._live && m.content){
       // put the blinking cursor at the very end of the text
       let t = d.querySelector(".content");

@@ -3,6 +3,21 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.20.0 – 21 December 2026
+
+**Richer answers.**
+
+- **Maths rendering.** `$…$` and `$$…$$` (and `\(…\)`, `\[…\]`) are rendered with
+  KaTeX, which ships with the app (no internet needed, no change to the strict
+  security policy).
+- **Diagrams.** ` ```mermaid ` flowcharts (`graph TD` / `LR`, `A --> B`) are drawn
+  as a diagram by a small built-in renderer; anything it can't draw falls back to
+  the code block.
+- **Nicer tables.** Markdown tables are now **click-to-sort** by any column, and a
+  ` ```csv ` (or `tsv`) block is rendered as a sortable table.
+- (Pasting/dragging images into the chat and auto-extracting text from PDF/Word
+  uploads already worked.)
+
 ## 1.19.0 – 21 December 2026
 
 **Privacy & security.**

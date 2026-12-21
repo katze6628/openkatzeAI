@@ -360,3 +360,15 @@ kbd{display:inline-block;border:1px solid var(--border);border-bottom-width:2px;
 #semToggle.on{background:var(--accent-grad);color:#fff;border-color:transparent}
 .policy-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:14px}
 .policy-row code{flex:1}
+
+/* v1.20 — sortable tables, CSV, simple flowcharts, KaTeX */
+.th-sort{cursor:pointer;user-select:none;position:relative;white-space:nowrap}
+.th-sort:hover{color:var(--accent)}
+.th-sort[data-sort=asc]::after{content:" ▲";font-size:10px;color:var(--accent)}
+.th-sort[data-sort=desc]::after{content:" ▼";font-size:10px;color:var(--accent)}
+svg.flow{max-width:100%;height:auto;color:var(--muted);margin:8px 0}
+svg.flow .flow-node rect{fill:var(--surface);stroke:var(--border);stroke-width:1.5}
+svg.flow .flow-node text{fill:var(--text);font:13px var(--font,inherit)}
+svg.flow .flow-edge{stroke:var(--accent);stroke-width:1.6;opacity:.8}
+.katex{font-size:1.05em}
+.katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0}
