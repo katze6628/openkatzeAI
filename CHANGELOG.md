@@ -3,6 +3,20 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.19.0 – 21 December 2026
+
+**Privacy & security.**
+
+- **Secret guard.** Anything that looks like a key, token or password is stripped
+  out of web-search queries and of calls to MCP plugins before they leave the
+  computer, and each removal is noted in the network log.
+- **Sandboxed plugins.** An MCP plugin can be run boxed in (bubblewrap): its home
+  folder is hidden, it can write only to its own work folder, with network. Turn
+  it on per plugin (recommended for network connectors like GitHub, Slack,
+  Fetch; leave off for Filesystem/SQLite). Connected sandboxed plugins show a 🔒.
+- **Network activity** (which already lists everything that leaves your computer)
+  now also shows secret-guard removals, and is reachable from the command palette.
+
 ## 1.18.0 – 21 December 2026
 
 **Find, organise and control — three everyday-use upgrades.**

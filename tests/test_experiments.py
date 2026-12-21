@@ -428,6 +428,15 @@ class BackgroundAgents(Base):
         out2 = s.run_tool("semantic_search", {"query": "truck engine"}, folder=self.work, mode="free")
         self.assertIn("cars.md", out2.split("\n\n")[0])
 
+    def test_conversation_semantic_search(self):
+        s.conversation_write({"id": "convaaaaaaaa1", "title": "Fruit chat", "updated": 2,
+                              "messages": [{"role": "user", "content": "The apple is a sweet red fruit on a tree."}]})
+        s.conversation_write({"id": "convbbbbbbbb2", "title": "Cars chat", "updated": 2,
+                              "messages": [{"role": "user", "content": "A diesel engine powers the heavy truck."}]})
+        hits = s.conv_semantic_search("apple fruit")
+        self.assertEqual(hits[0]["id"], "convaaaaaaaa1")
+        self.assertEqual(s.conv_semantic_search("truck engine")[0]["id"], "convbbbbbbbb2")
+
     def test_model_recommendation(self):
         small = s.recommend_model({"ram": 8 * 10**9, "vram": 0, "gpu": None})
         self.assertEqual(small["recommended"]["model"], "llama3.2:3b")
@@ -553,6 +562,41 @@ class Browser(Base):
         with self.assertRaises(s.ToolError) as e:
             s.run_tool("browser_open", {"url": self.url + "/"})
         self.assertIn("offline", str(e.exception))
+
+
+class PromptLibrary(Base):
+    def test_defaults_add_and_remove(self):
+        self.assertTrue(any(p["id"] == "p-review" for p in s.prompts_load()))   # starts with a few
+        items = s.prompts_add({"title": "My persona", "body": "Be concise and formal.", "tags": ["work"]})
+        mine = [p for p in items if p["title"] == "My persona"]
+        self.assertEqual(len(mine), 1)
+        pid = mine[0]["id"]
+        s.prompts_add({"id": pid, "title": "My persona", "body": "Updated body."})   # upsert, no duplicate
+        self.assertEqual(len([p for p in s.prompts_load() if p["id"] == pid]), 1)
+        self.assertEqual(next(p for p in s.prompts_load() if p["id"] == pid)["body"], "Updated body.")
+        s.prompts_remove(pid)
+        self.assertFalse(any(p["id"] == pid for p in s.prompts_load()))
+        with self.assertRaises(s.ToolError):
+            s.prompts_add({"title": "", "body": ""})
+
+
+class SecretGuard(Base):
+    def test_redacts_secrets(self):
+        txt = "here is ghp_abcdefghijklmnopqrstuvwxyz0123 and api_key=SECRETVALUE12345 ok"
+        out, n = s.redact_secrets(txt)
+        self.assertGreaterEqual(n, 2)
+        self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123", out)
+        self.assertNotIn("SECRETVALUE12345", out)
+        self.assertIn("[redacted]", out)
+        self.assertEqual(s.redact_secrets("just a normal sentence")[1], 0)
+
+    def test_web_search_strips_secrets(self):
+        # The query is scrubbed before it reaches the search backend, whether the search succeeds or errors.
+        try:
+            out = s.run_tool("web_search", {"query": "look up ghp_abcdefghijklmnopqrstuvwxyz0123"}, searxng="http://x")
+        except Exception as e:
+            out = str(e)
+        self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123", out)
 
 
 class McpClient(Base):

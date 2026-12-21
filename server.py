@@ -132,6 +132,32 @@ def net_log_read(limit=300):
     return out
 
 
+# Patterns for things that look like secrets, so they are not sent off this computer by accident.
+SECRET_RX = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),                                   # AWS access key id
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),                          # GitHub token
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),                        # Slack token
+    re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),                                 # common API key form
+    re.compile(r"(?i)\b(authorization|bearer)\b[:\s]+[A-Za-z0-9._\-]{12,}"),
+    re.compile(r"(?i)\b(api[_-]?key|secret|token|password|passwd|access[_-]?key)\b\s*[=:]\s*['\"]?[A-Za-z0-9._\-/+]{10,}"),
+]
+
+
+def redact_secrets(text):
+    """Replace anything that looks like a key, token or password with [redacted]. Returns (text, count)."""
+    if not text:
+        return text, 0
+    count = [0]
+
+    def sub(_m):
+        count[0] += 1
+        return "[redacted]"
+    for rx in SECRET_RX:
+        text = rx.sub(sub, text)
+    return text, count[0]
+
+
 def private_dir(path):
     """A folder only you can open (other users on this computer cannot)."""
     os.makedirs(path, mode=0o700, exist_ok=True)
@@ -857,6 +883,10 @@ def sandbox_command(base, cmd, network=False):
     - the rest of the system can be read (so compilers and tools work) but not changed;
     - no internet unless `network` (the "Commands may use the internet" setting);
     - it cannot see your other programs, and it is killed when OpenKatzeAI stops."""
+    return _sandbox_prefix(base, network) + ["bash", "-c", cmd]
+
+
+def _sandbox_prefix(base, network=False):
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise ToolError(SANDBOX_HINT)
@@ -870,9 +900,13 @@ def sandbox_command(base, cmd, network=False):
     argv += ["--bind", base, base, "--chdir", base, "--unshare-all"]
     if network:
         argv += ["--share-net"]
-    argv += ["--die-with-parent", "--new-session", "--setenv", "HOME", "/tmp", "--setenv", "OPENKATZEAI_SANDBOX", "1",
-             "bash", "-c", cmd]
+    argv += ["--die-with-parent", "--new-session", "--setenv", "HOME", "/tmp", "--setenv", "OPENKATZEAI_SANDBOX", "1"]
     return argv
+
+
+def sandbox_argv(base, argv, network=False):
+    """Wrap an arbitrary program (not a shell command) to run inside the bubblewrap sandbox."""
+    return _sandbox_prefix(base, network) + list(argv)
 
 
 def sandbox_works():
@@ -1189,6 +1223,9 @@ def tool_web_search(_, args):
     query = (args.get("query") or "").strip()
     if not query:
         raise ToolError("No search query given.")
+    query, redacted = redact_secrets(query)                 # never send a secret to a search engine
+    if redacted:
+        net_log(f"Secret guard: removed {redacted} secret(s) from a web search", "blocked before leaving")
     address = (args.get("_searxng") or "").strip() or LocalSearch.url()
     results = search(query, address)
     name = "your own SearXNG" if address == LocalSearch.URL else "SearXNG at " + address
@@ -2824,9 +2861,26 @@ def mcp_connect(cfg):
     if not name or "__" in name or not command:
         raise ToolError("Give the server a name (no '__') and a command.")
     mcp_disconnect(name)
-    srv = {"proc": None, "lock": threading.Lock(), "id": 0, "cfg": cfg, "tools": [], "error": None}
+    srv = {"proc": None, "lock": threading.Lock(), "id": 0, "cfg": cfg, "tools": [], "error": None,
+           "sandboxed": False}
+    argv = [command] + list(cfg.get("args") or [])
+    if cfg.get("sandbox"):
+        # Run the plugin boxed in: its home is hidden, it can only write to its own work folder, with network.
+        if sandbox_allowed():
+            work = private_dir(os.path.join(STATE_DIR, "mcp-work", re.sub(r"[^\w.-]", "_", name)))
+            try:
+                argv = sandbox_argv(work, argv, network=True)
+                srv["sandboxed"] = True
+            except ToolError as e:
+                srv["error"] = str(e)
+                MCP_SERVERS[name] = srv
+                return srv
+        else:
+            srv["error"] = "sandbox requested but bubblewrap cannot make one here; turn sandbox off for this plugin"
+            MCP_SERVERS[name] = srv
+            return srv
     try:
-        srv["proc"] = subprocess.Popen([command] + list(cfg.get("args") or []),
+        srv["proc"] = subprocess.Popen(argv,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                        text=True, bufsize=1, env=dict(os.environ, **(cfg.get("env") or {})))
     except (OSError, ValueError) as e:
@@ -2878,6 +2932,13 @@ def mcp_call(full, args):
         raise ToolError(f"MCP server '{server}' is not connected.")
     if srv.get("error"):
         raise ToolError(f"MCP server '{server}' is not available: {srv['error']}")
+    clean, redacted = redact_secrets(json.dumps(args or {}))      # don't pass secrets out to a plugin by accident
+    if redacted:
+        net_log(f"Secret guard: removed {redacted} secret(s) from a call to plugin '{server}'", "blocked before leaving")
+        try:
+            args = json.loads(clean)
+        except ValueError:
+            pass
     res = _mcp_rpc(srv, "tools/call", {"name": tool, "arguments": args or {}}, timeout=120)
     parts = []
     for c in res.get("content") or []:
@@ -2891,9 +2952,11 @@ def mcp_status():
     live = {}
     for name, srv in MCP_SERVERS.items():
         live[name] = {"connected": not srv.get("error") and srv.get("proc") and srv["proc"].poll() is None,
-                      "error": srv.get("error"), "tools": [t.get("name") for t in srv.get("tools", [])]}
+                      "error": srv.get("error"), "tools": [t.get("name") for t in srv.get("tools", [])],
+                      "sandboxed": srv.get("sandboxed", False)}
     return {"servers": [{"name": c.get("name"), "command": c.get("command"), "args": c.get("args") or [],
-                         **live.get(c.get("name"), {"connected": False, "error": "not connected", "tools": []})}
+                         "sandbox": c.get("sandbox") is True,
+                         **live.get(c.get("name"), {"connected": False, "error": "not connected", "tools": [], "sandboxed": False})}
                         for c in cfgs],
             "toolSchemas": mcp_tool_schemas()}
 
@@ -2904,7 +2967,7 @@ def mcp_add(cfg):
     if not name or "__" in name or not command:
         raise ToolError("Give the server a name (no '__') and a command.")
     clean = {"name": name, "command": command, "args": cfg.get("args") if isinstance(cfg.get("args"), list) else [],
-             "env": cfg.get("env") if isinstance(cfg.get("env"), dict) else {}}
+             "env": cfg.get("env") if isinstance(cfg.get("env"), dict) else {}, "sandbox": cfg.get("sandbox") is True}
     items = [c for c in mcp_config_load() if c.get("name") != name] + [clean]
     mcp_config_save(items)
     mcp_connect(clean)

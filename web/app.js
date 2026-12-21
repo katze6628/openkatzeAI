@@ -1764,6 +1764,7 @@ function paletteCommands(){
     {label: "Projects", run: () => openSettings("secProjects")},
     {label: "Tool permissions", run: () => openSettings("secToolPerms")},
     {label: "Activity in this chat", run: () => openActivity()},
+    {label: "Network activity (what left this computer)", run: () => { openSettings("secPrivacy"); setTimeout(() => $("#netShow") && $("#netShow").click(), 200); }},
     {label: "Keyboard shortcuts", key: "?", run: () => $("#helpDialog").showModal()},
     {label: "Download last answer as Markdown", run: downloadLastAnswer},
     {label: "Summarise this conversation", run: () => { if(current && current.messages.length >= 3){ summariseIfNeeded(settings.model, true).catch(e => toast(e.message)); } else toast("The conversation is too short to summarise."); }},
@@ -2361,7 +2362,8 @@ function drawExperiments(){
     }
     if(key === "mcp" && expOn(key)){
       const list2 = (mcp.servers || []).map(sv => {
-        const state = sv.connected ? `<b style="color:var(--ok,#2a0)">connected</b> · ${(sv.tools || []).length} tools`
+        const lock = sv.sandboxed ? " 🔒" : "";
+        const state = sv.connected ? `<b style="color:var(--ok,#2a0)">connected</b>${lock} · ${(sv.tools || []).length} tools`
           : `<b style="color:#c33">not connected</b>${sv.error ? " · " + esc(sv.error) : ""}`;
         return `<div class="bk"><span><code>${esc(sv.name)}</code> — ${state}<br><span class="explain">${esc(sv.command)} ${esc((sv.args || []).join(" "))}</span></span>`
           + `<button class="btn" data-mcpdel="${esc(sv.name)}">Remove</button></div>`;
@@ -2378,6 +2380,7 @@ function drawExperiments(){
         + `<input class="agentans" id="mcpCmd" placeholder="command" style="min-width:90px">`
         + `<input class="agentans" id="mcpArgs" placeholder="arguments (space-separated)" style="flex:1;min-width:160px"></div>`
         + `<div id="mcpEnv"></div>`
+        + `<label class="field" style="flex-direction:row;align-items:center;gap:8px;margin-top:6px"><input type="checkbox" id="mcpSandbox" style="width:auto"><span>Run this plugin boxed in (sandbox): hides your home folder, lets it write only to its own work folder, with network. Best for network plugins (GitHub, Slack, Fetch); turn off for Filesystem/SQLite that need your files.</span></label>`
         + `<div class="row2" style="margin-top:6px;justify-content:flex-end"><button class="btn" id="mcpReconnect">Reconnect all</button><button class="btn primary" id="mcpAdd">Add &amp; connect</button></div>`
         + `<span class="explain">A plugin runs as a program on this computer with your rights; only add ones you trust. Tokens are stored privately on this computer and passed to the plugin. Needs <code>npx</code> (Node) or <code>uvx</code> (Python) for most plugins.</span>`;
       let mcpEnvKeys = [];
@@ -2385,6 +2388,7 @@ function drawExperiments(){
         $("#mcpName").value = pl.id;
         $("#mcpCmd").value = pl.cmd;
         $("#mcpArgs").value = pl.args.replace("{FOLDER}", settings.folder || "/path/to/folder");
+        if($("#mcpSandbox")) $("#mcpSandbox").checked = !["filesystem", "sqlite", "postgres", "gdrive"].includes(pl.id);
         mcpEnvKeys = (pl.env || []).map(e => e.key);
         $("#mcpEnv").innerHTML = (pl.env || []).map(e =>
           `<div class="agentask" style="margin-top:6px"><span style="min-width:120px">${esc(e.label)}</span>`
@@ -2402,7 +2406,8 @@ function drawExperiments(){
         if(!name || !command){ toast("Give a name and a command."); return; }
         const env = {};
         extra.querySelectorAll("[data-envkey]").forEach(i => { if(i.value.trim()) env[i.dataset.envkey] = i.value.trim(); });
-        try{ await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "add", name, command, args, env})}); }
+        const sandbox = $("#mcpSandbox") && $("#mcpSandbox").checked;
+        try{ await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "add", name, command, args, env, sandbox})}); }
         catch(e){ toast(e.message, 8000); }
         loadExperiments();
       };
