@@ -1,11 +1,21 @@
 :root{
-  --bg:#ffffff; --surface:#ffffff; --surface2:#f2f2f2; --text:#000000; --muted:#6e6e6e;
-  --accent:#000000; --accent-text:#ffffff; --border:#e2e2e2; --code:#f6f6f6;
-  --shadow:none; --mono:ui-monospace,"DejaVu Sans Mono","Liberation Mono",monospace;
+  /* Modern, futuristic-business light theme */
+  --bg:#f6f8fc; --surface:#ffffff; --surface2:#eef2f9; --text:#0b1220; --muted:#5a6b88;
+  --accent:#3b5bff; --accent-text:#ffffff; --border:#e3e9f4; --code:#f1f5fc;
+  --accent-grad:linear-gradient(135deg,#3b5bff 0%,#1fb6e8 100%);
+  --glow:0 6px 22px rgba(59,91,255,.22);
+  --shadow:0 1px 3px rgba(16,24,40,.06),0 12px 30px rgba(16,24,40,.07);
+  --panel:rgba(255,255,255,.72);
+  --mono:ui-monospace,"DejaVu Sans Mono","Liberation Mono",monospace;
 }
 @media (prefers-color-scheme:dark){:root{
-  --bg:#000000; --surface:#000000; --surface2:#1a1a1a; --text:#ffffff; --muted:#9a9a9a;
-  --accent:#ffffff; --accent-text:#000000; --border:#2a2a2a; --code:#111111;
+  /* Deep, futuristic dark theme with a cyan/indigo accent */
+  --bg:#070b14; --surface:#0f1626; --surface2:#19223650; --text:#e7eefb; --muted:#93a6c7;
+  --accent:#5b8cff; --accent-text:#ffffff; --border:#202c44; --code:#0b1120;
+  --accent-grad:linear-gradient(135deg,#5b8cff 0%,#22d3ee 100%);
+  --glow:0 0 0 1px rgba(91,140,255,.12),0 8px 30px rgba(91,140,255,.28);
+  --shadow:0 1px 2px rgba(0,0,0,.5),0 16px 40px rgba(0,0,0,.45);
+  --panel:rgba(15,22,38,.66);
 }}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
@@ -248,3 +258,55 @@ details.section[open] > summary::before{content:"▾"}
 .agentask .agentans{flex:1;min-width:140px}
 .riskok{font-weight:600;margin-top:6px}
 #agentGoal{min-height:90px}
+
+/* =========================================================================
+   v1.14 — modern, futuristic-business polish (variables above drive the rest)
+   ========================================================================= */
+.btn,.chip,.model-btn,.dot,input,select,textarea,.chat,.content a{
+  transition:background-color .16s ease,border-color .16s ease,color .16s ease,box-shadow .16s ease,transform .12s ease}
+.btn{border:1px solid var(--border)}
+.btn:hover:not(:disabled){filter:none;border-color:var(--accent);background:var(--surface2)}
+.btn:active:not(:disabled){transform:translateY(1px)}
+.btn.primary{background:var(--accent-grad);border-color:transparent;color:#fff;box-shadow:var(--glow)}
+.btn.primary:hover:not(:disabled){filter:brightness(1.06)}
+.btn.danger{background:transparent}
+
+/* Signature accent on the key interactive bits */
+.chip.on{background:var(--accent-grad);border-color:transparent;color:#fff}
+.msg.user .bubble{background:var(--accent-grad);box-shadow:var(--glow)}
+.dot.on{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+
+/* Focus: a soft accent glow instead of the default outline */
+:focus-visible{outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 35%,transparent);border-radius:8px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
+
+/* Glass panels: translucent, blurred sidebar, header and dialogs */
+#sidebar{background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+header{background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.model-btn,.chip,#searchChats{background:var(--surface)}
+.model-btn:hover{border-color:var(--accent);box-shadow:var(--glow)}
+dialog{border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);
+  background:var(--surface);color:var(--text);padding:0}
+dialog::backdrop{background:rgba(5,8,16,.55);backdrop-filter:blur(3px)}
+
+/* A faint futuristic depth-glow behind everything (most visible on dark) */
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:
+    radial-gradient(60vw 60vw at 85% -10%,color-mix(in srgb,var(--accent) 12%,transparent),transparent 60%),
+    radial-gradient(50vw 50vw at -10% 110%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 60%)}
+
+/* Rounder, calmer corners on the common surfaces */
+.btn,.chip{border-radius:12px}
+.bubble{border-radius:18px 18px 6px 18px}
+
+/* Thin, modern scrollbars */
+*{scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:999px;border:2px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--accent) 50%,var(--border))}
+::-webkit-scrollbar-track{background:transparent}
+
+/* Headings a touch tighter, for a crisp business feel */
+.logo{letter-spacing:-.01em}
+.content h1,.content h2,.content h3{letter-spacing:-.01em}

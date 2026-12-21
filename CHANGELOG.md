@@ -3,6 +3,15 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.14.0 – 21 December 2026
+
+**A fresh, modern look.** A restyle to a clean, futuristic-business design: a
+deep navy dark theme and a crisp light theme, both built on one cyan/indigo
+accent with a subtle glow. Gradient primary buttons, active chips and chat
+bubbles; glass (blurred, translucent) sidebar, header and dialogs; soft focus
+glows; thin modern scrollbars; tighter headings. Purely styling — every control
+stays where it was.
+
 ## 1.13.0 – 21 December 2026
 
 **Connect external tool servers (MCP).**
