@@ -3,6 +3,19 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.21.0 – 21 December 2026
+
+**Code feedback loop — rood → groen.**
+
+- **`run_checks` tool.** Runs the project's linters and tests in the work folder,
+  auto-detected: ruff (or a syntax check) and pytest for Python, `tsc` and eslint
+  for JS/TS, `go vet`, `cargo check`. Reports pass/fail per checker. Available in
+  chat and to agents, and runs in the command sandbox like other commands.
+- **Agents self-correct.** When a background agent says it is done and a work
+  folder is set, the checks run automatically; if anything fails the agent is
+  sent back with the errors to fix them (up to a few rounds) before the reviewer
+  and the finish. So an agent that touches code keeps going until it is green.
+
 ## 1.20.0 – 21 December 2026
 
 **Richer answers.**

@@ -932,6 +932,67 @@ def tool_run_command(base, args):
     return run_process(argv, base)
 
 
+def _has_files(base, *pats):
+    for dp, dns, fns in os.walk(base):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS]
+        if any(fnmatch.fnmatch(fn, p) for fn in fns for p in pats):
+            return True
+    return False
+
+
+def _has_module(name):
+    try:
+        import importlib.util
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError, ModuleNotFoundError):
+        return False
+
+
+def code_checks(base, sandbox=True, network=False):
+    """Run the linters/tests that fit the project in `base`. Returns (ok, report):
+    ok is True (all passed), False (something failed) or None (nothing to check)."""
+    plan = []
+    if _has_files(base, "*.py"):
+        plan.append(("ruff", "ruff check .") if shutil.which("ruff") else ("python syntax", "python3 -m compileall -q ."))
+        if _has_files(base, "test_*.py", "*_test.py") and _has_module("pytest"):
+            plan.append(("pytest", "python3 -m pytest -q"))
+    if os.path.isfile(os.path.join(base, "package.json")):
+        if os.path.isfile(os.path.join(base, "tsconfig.json")) and shutil.which("npx"):
+            plan.append(("typescript", "npx --no-install tsc --noEmit"))
+        if shutil.which("npx") and any(os.path.isfile(os.path.join(base, c)) for c in
+                (".eslintrc", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs", "eslint.config.js", "eslint.config.mjs")):
+            plan.append(("eslint", "npx --no-install eslint ."))
+    if os.path.isfile(os.path.join(base, "go.mod")) and shutil.which("go"):
+        plan.append(("go vet", "go vet ./..."))
+    if os.path.isfile(os.path.join(base, "Cargo.toml")) and shutil.which("cargo"):
+        plan.append(("cargo check", "cargo check -q"))
+    if not plan:
+        return None, "No automatic checks apply here (no recognised project in the folder)."
+    ok_all, parts = True, []
+    for name, cmd in plan:
+        if sandbox:
+            if not sandbox_allowed():
+                parts.append(f"{name}: skipped (the command sandbox is not available here)")
+                continue
+            argv = sandbox_command(base, cmd, network)
+        else:
+            argv = ["bash", "-lc", cmd]
+        res = run_process(argv, base)                     # "Exit code: N\n<output>"
+        if res.split("\n", 1)[0].strip() == "Exit code: 0":
+            parts.append(f"{name}: PASS")
+        else:
+            ok_all = False
+            body = res.split("\n", 1)[1].strip() if "\n" in res else ""
+            parts.append(f"{name}: FAIL\n{body[:1500]}")
+    return ok_all, "\n\n".join(parts)
+
+
+def tool_run_checks(base, args):
+    """Run the project's linters and tests and report pass/fail, so problems can be fixed."""
+    _, report = code_checks(base, sandbox=args.get("_sandbox", True), network=bool(args.get("_network")))
+    return report
+
+
 def run_process(argv, cwd, stdin=None, env=None):
     """Runs a program (a command, a self-made tool, a root command) the same way: in a process group that Stop
     can end, with a time limit, keeping only the start and the end of very long output."""
@@ -1582,13 +1643,14 @@ TOOLS = {
     "write_file": tool_write_file,
     "edit_file": tool_edit_file,
     "apply_patch": tool_apply_patch,
+    "run_checks": tool_run_checks,
     "run_command": tool_run_command,
     "web_search": tool_web_search,
     "fetch_url": tool_fetch_url,
     "save_memory": tool_save_memory,
 }
 FOLDER_TOOLS = {"list_files", "read_file", "search_files", "find_files", "semantic_search", "write_file",
-                "edit_file", "apply_patch", "run_command"}
+                "edit_file", "apply_patch", "run_checks", "run_command"}
 
 
 # ---------------------------------------------------------------------------
@@ -1944,6 +2006,7 @@ AGENT_MAX_SAME_ERROR = 4    # the same error this many times in the recent windo
 AGENT_NO_PROGRESS = 8       # the exact same result this many times in a row = no progress
 AGENT_KEEP_RECENT = 12      # recent steps kept verbatim when older ones are summarised away
 AGENT_MAX_VERIFY = 2        # times a reviewer may send the agent back before we accept it is finished
+AGENT_MAX_FIX = 3           # times failing code checks may send the agent back to fix them
 AGENT_MAX_CHILDREN = 8      # sub-agents one agent may spawn
 AGENT_MAX_TOTAL = 64        # safety cap on how many agents exist at once
 # Persisted agent jobs (so they resume after a restart) and recurring agents. Computed from STATE_DIR at
@@ -2551,12 +2614,14 @@ def agent_loop(job, resume=False):
         "A numbered plan of the subtasks is written for you below. Work through it in order; at the start "
         "of each message note which subtask you are on and which are done, and revise the plan if you "
         "learn something that changes it.\n\n"
+        "If you change code, call run_checks to run the project's linters and tests, and fix whatever fails "
+        "before you finish. (The checks are also run automatically when you say you are done.)\n\n"
         "You are NOT finished until every part of the goal is actually done and verified. Do not stop "
         "early. When \u2014 and only when \u2014 the whole goal is reached and checked, write a short final "
         "report and end it with the single line:\n" + AGENT_DONE_MARK + "\n"
         "If you reply without calling any tool and without that line, you will be told to carry on, so "
         "only write that line when you are genuinely done.")
-    errors, idle, sigs, results, verify = 0, 0, [], [], 0
+    errors, idle, sigs, results, verify, fixes = 0, 0, [], [], 0, 0
     pin = 2                                              # messages kept verbatim at the front (system + goal [+ plan])
 
     if resume:
@@ -2648,6 +2713,23 @@ def agent_loop(job, resume=False):
         conv["messages"].append(a)
         if not calls:
             if AGENT_DONE_MARK.lower() in content.lower():
+                # Rood -> groen: run the project's linters/tests and send the agent back to fix any failures.
+                if job.get("folder") and fixes < AGENT_MAX_FIX:
+                    try:
+                        ok, report = code_checks(workdir(job["folder"]), sandbox=(job["mode"] != "free"),
+                                                 network=bool(job["commandNetwork"]))
+                    except (ToolError, OSError):
+                        ok = None
+                    if ok is False:
+                        fixes += 1
+                        idle = 0
+                        back = ("Automatic code checks failed, so the goal is not done yet:\n\n" + report +
+                                "\n\nFix these problems with your tools, then report again ending in " + AGENT_DONE_MARK + ".")
+                        msgs.append({"role": "user", "content": back})
+                        conv["messages"].append({"role": "user", "content": "Code checks failed; fixing.", "_nudge": True})
+                        job["note"] = "Fixing failing code checks\u2026"
+                        save()
+                        continue
                 # Before accepting the agent's word, have a reviewer check the goal is really met.
                 if verify < AGENT_MAX_VERIFY:
                     ok, reason = agent_verify(job, conv)
@@ -3007,7 +3089,7 @@ def run_tool(name, args, folder=None, mode="ask", command_network=False, searxng
         raise ToolError(f"The experiment '{EXPERIMENTS[EXPERIMENT_TOOLS[name]]}' is switched off.")
     if name == "web_search" and searxng:
         args["_searxng"] = str(searxng)
-    if name == "run_command":
+    if name in ("run_command", "run_checks"):
         args["_sandbox"] = sandbox
         args["_network"] = network
     if name == "run_root_command":

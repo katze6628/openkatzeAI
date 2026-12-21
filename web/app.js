@@ -968,6 +968,7 @@ function toolLabel(name, a){
     write_file:   (a.append ? "Adds to " : "Writes ") + (a.path || ""),
     edit_file:    "Edits " + (a.path || ""),
     apply_patch:  "Patches " + (a.path || "") + (Array.isArray(a.edits) ? ` (${a.edits.length} edits)` : ""),
+    run_checks:   "Runs the project's linters and tests",
     run_command:  "Runs: " + (a.command || ""),
     web_search:   "Searches the web: " + (a.query || ""),
     fetch_url:    "Opens " + (a.url || ""),
@@ -1167,6 +1168,8 @@ const TOOLS_FOLDER = [
     {path: {type: "string", description: "Path relative to the work folder"},
      edits: {type: "array", description: "List of edits, each an object with old_text and new_text",
              items: {type: "object", properties: {old_text: {type: "string"}, new_text: {type: "string"}}, required: ["old_text", "new_text"]}}}, ["path", "edits"]),
+  fn("run_checks", "Run the project's linters and tests in the work folder (auto-detected: ruff/pytest for Python, tsc/eslint for JS/TS, go vet, cargo check) and report pass/fail. Use it after changing code to catch problems and fix them.",
+    {}, []),
   fn("run_command", "Run a bash command in the work folder (Linux). Returns the output and exit code. No interactive programs.",
     {command: {type: "string", description: "The command"}}, ["command"]),
 ];

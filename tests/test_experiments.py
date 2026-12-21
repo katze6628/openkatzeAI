@@ -580,6 +580,21 @@ class PromptLibrary(Base):
             s.prompts_add({"title": "", "body": ""})
 
 
+class CodeChecks(Base):
+    def test_detects_runs_and_reports(self):
+        self.assertIsNone(s.code_checks(self.work, sandbox=False)[0])      # no project: nothing to check
+        with open(os.path.join(self.work, "bad.py"), "w") as f:
+            f.write("def oops(:\n")                                        # a syntax error
+        ok, rep = s.code_checks(self.work, sandbox=False)
+        self.assertFalse(ok)
+        self.assertIn("FAIL", rep)
+        with open(os.path.join(self.work, "bad.py"), "w") as f:
+            f.write("x = 1\n")                                             # clean
+        ok, rep = s.code_checks(self.work, sandbox=False)
+        self.assertTrue(ok, rep)
+        self.assertIn("PASS", s.run_tool("run_checks", {}, folder=self.work, mode="free"))
+
+
 class SecretGuard(Base):
     def test_redacts_secrets(self):
         txt = "here is ghp_abcdefghijklmnopqrstuvwxyz0123 and api_key=SECRETVALUE12345 ok"
