@@ -789,6 +789,7 @@ function toolLabel(name, a){
     list_models: "Lists the models", download_model: "Downloads model " + (a.name || ""),
     delete_model: "Deletes model " + (a.name || ""), switch_model: "Switches to model " + (a.name || ""),
   };
+  if(String(name).startsWith("mcp__")){ const p = String(name).slice(5).split("__"); return `MCP ${p[0]}: ${p.slice(1).join("__")}`; }
   return L[name] || (String(name).startsWith("my_") ? "Uses its own tool " + name : (name || "Action"));
 }
 function fillMessage(d, m, i){
@@ -1018,7 +1019,8 @@ function toolList(){
   return [...(webOn() ? TOOLS_WEB : []), ...TOOLS_MEMORY, ...(settings.folder ? TOOLS_FOLDER : []),
     ...(expOn("browser") && !settings.offline ? TOOLS_BROWSER : []),
     ...(expOn("tools") ? [...TOOLS_SELFMADE, ...customToolList()] : []),
-    ...(expOn("root") ? TOOLS_ROOT : []), ...(expOn("models") ? TOOLS_MODELS : [])];
+    ...(expOn("root") ? TOOLS_ROOT : []), ...(expOn("models") ? TOOLS_MODELS : []),
+    ...(expOn("mcp") ? (mcp.toolSchemas || []) : [])];
 }
 const CHANGES = new Set(["write_file", "edit_file", "apply_patch", "run_command", "create_tool", "delete_tool", "download_model", "delete_model"]);
 // Even in autonomous mode the user is asked before these commands run.
@@ -1975,11 +1977,16 @@ const RISKS = {
   agent: {what: "Background agents: you give a goal and a time limit; the model works on it by itself, also when this page is closed, until the goal is reached, the time is up, it gets stuck or you stop it.",
     risks: ["Nobody watches: it does not ask for permission, whatever the mode.", "A wrong interpretation can pile up over many steps.",
             "It uses the experiments that are on (browser, root, ...) with the same rights."]},
+  mcp: {what: "Connect external tool servers (MCP), such as GitHub or a filesystem server. They add tools the model can use. MCP adds tools only — your AI model stays local; no cloud AI is involved.",
+    risks: ["A server is a program you choose; it runs on this computer with your rights.", "Its tools can act on whatever it connects to (e.g. your GitHub) and may need an access token you provide.",
+            "Only add servers you trust; a tool's description comes from the server and is shown to the model."]},
 };
 let schedules = [];
+let mcp = {servers: [], toolSchemas: []};
 async function loadExperiments(){
   try{ exp = (await (await api("/app/experiments")).json()); }catch{}
   if(expOn("agent")){ try{ schedules = (await (await api("/app/schedules")).json()).schedules || []; }catch{} }
+  if(expOn("mcp")){ try{ mcp = (await (await api("/app/mcp")).json()); }catch{} } else { mcp = {servers: [], toolSchemas: []}; }
   drawExperiments(); drawChips();
 }
 function drawExperiments(){
@@ -2021,6 +2028,35 @@ function drawExperiments(){
       extra.innerHTML = (agentCardsHtml() + schedulesHtml())
         || `<span class="explain">Switch on the <b>Agent</b> chip at the top, type a goal and send it.</span>`;
       bindAgentHandlers(extra);
+    }
+    if(key === "mcp" && expOn(key)){
+      const list2 = (mcp.servers || []).map(sv => {
+        const state = sv.connected ? `<b style="color:var(--ok,#2a0)">connected</b> · ${(sv.tools || []).length} tools`
+          : `<b style="color:#c33">not connected</b>${sv.error ? " · " + esc(sv.error) : ""}`;
+        return `<div class="bk"><span><code>${esc(sv.name)}</code> — ${state}<br><span class="explain">${esc(sv.command)} ${esc((sv.args || []).join(" "))}</span></span>`
+          + `<button class="btn" data-mcpdel="${esc(sv.name)}">Remove</button></div>`;
+      }).join("");
+      extra.innerHTML = (list2 || `<span class="explain">No tool servers yet. Add one below (for example a GitHub or filesystem MCP server).</span>`)
+        + `<div class="agentask" style="margin-top:8px">`
+        + `<input class="agentans" id="mcpName" placeholder="name (e.g. github)" style="min-width:110px">`
+        + `<input class="agentans" id="mcpCmd" placeholder="command (e.g. npx)" style="min-width:120px">`
+        + `<input class="agentans" id="mcpArgs" placeholder="arguments (space-separated)" style="flex:1;min-width:160px">`
+        + `<button class="btn" id="mcpAdd">Add &amp; connect</button>`
+        + `<button class="btn" id="mcpReconnect">Reconnect all</button></div>`
+        + `<span class="explain">Tokens or keys go in the command's environment (set them where you start OpenKatzeAI). MCP adds tools only; your AI model stays local.</span>`;
+      extra.querySelectorAll("[data-mcpdel]").forEach(b => b.onclick = async () => {
+        await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "remove", name: b.dataset.mcpdel})}).catch(e => toast(e.message));
+        loadExperiments();
+      });
+      $("#mcpAdd").onclick = async () => {
+        const name = $("#mcpName").value.trim(), command = $("#mcpCmd").value.trim();
+        const args = $("#mcpArgs").value.trim() ? $("#mcpArgs").value.trim().split(/\s+/) : [];
+        if(!name || !command){ toast("Give a name and a command."); return; }
+        try{ await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "add", name, command, args})}); }
+        catch(e){ toast(e.message, 8000); }
+        loadExperiments();
+      };
+      $("#mcpReconnect").onclick = async () => { await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "reconnect"})}).catch(e => toast(e.message)); loadExperiments(); };
     }
     list.appendChild(row);
   }

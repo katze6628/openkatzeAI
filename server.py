@@ -42,6 +42,7 @@ import secrets
 import shutil
 import signal
 import socket
+import select
 import subprocess
 import sys
 import tempfile
@@ -1499,6 +1500,7 @@ EXPERIMENTS = {
     "root": "Root mode (sudo)",
     "models": "The model manages its own models",
     "agent": "Background agents",
+    "mcp": "External tool servers (MCP)",
 }
 
 
@@ -1576,6 +1578,9 @@ def stop_experiment(name):
         for job in list(AGENTS.values()):
             if job["status"] == "running":
                 job["stop"] = True
+    elif name == "mcp":
+        for n in list(MCP_SERVERS):
+            mcp_disconnect(n)
 
 
 # --- Experiment: browser ------------------------------------------------------
@@ -2618,6 +2623,182 @@ def agent_loop(job, resume=False):
     notify(f"Agent {job['status']}: {job['goal'][:80]}")
 
 
+# ---------------------------------------------------------------------------
+# Experiment: external tool servers (MCP). Connects to local MCP servers (GitHub, filesystem, time, …)
+# over stdio and offers THEIR tools to the model. MCP provides tools and data, never a language model:
+# your chat model stays local. Servers are plain commands you configure, so this is an opt-in experiment.
+# ---------------------------------------------------------------------------
+MCP_SERVERS = {}                       # name -> live connection (process, tools, lock)
+
+
+def mcp_config_path():
+    return os.path.join(STATE_DIR, "mcp.json")
+
+
+def mcp_config_load():
+    try:
+        with open(mcp_config_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def mcp_config_save(items):
+    try:
+        private_dir(STATE_DIR)
+        safe_write(mcp_config_path(), json.dumps(items, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+
+
+def _mcp_rpc(srv, method, params=None, timeout=30, notify=False):
+    """One JSON-RPC call to an MCP server over its stdio pipes (newline-delimited JSON)."""
+    with srv["lock"]:
+        proc = srv["proc"]
+        if proc.poll() is not None:
+            raise ToolError("the MCP server has stopped")
+        srv["id"] += 1
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        if not notify:
+            msg["id"] = srv["id"]
+        try:
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            raise ToolError("could not talk to the MCP server")
+        if notify:
+            return None
+        want, deadline = srv["id"], time.time() + timeout
+        while time.time() < deadline:
+            ready, _, _ = select.select([proc.stdout], [], [], max(0.0, deadline - time.time()))
+            if not ready:
+                break
+            line = proc.stdout.readline()
+            if not line:
+                raise ToolError("the MCP server closed the connection")
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if obj.get("id") == want:
+                if obj.get("error"):
+                    raise ToolError(f"MCP error: {(obj['error'] or {}).get('message')}")
+                return obj.get("result") or {}
+        raise ToolError(f"the MCP server did not answer '{method}' in time")
+
+
+def mcp_disconnect(name):
+    srv = MCP_SERVERS.pop(name, None)
+    if srv and srv.get("proc"):
+        try:
+            srv["proc"].terminate()
+        except OSError:
+            pass
+
+
+def mcp_connect(cfg):
+    """Launch one MCP server and read its tool list. Errors are stored on the connection, not raised."""
+    name = str(cfg.get("name") or "").strip()
+    command = str(cfg.get("command") or "").strip()
+    if not name or "__" in name or not command:
+        raise ToolError("Give the server a name (no '__') and a command.")
+    mcp_disconnect(name)
+    srv = {"proc": None, "lock": threading.Lock(), "id": 0, "cfg": cfg, "tools": [], "error": None}
+    try:
+        srv["proc"] = subprocess.Popen([command] + list(cfg.get("args") or []),
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       text=True, bufsize=1, env=dict(os.environ, **(cfg.get("env") or {})))
+    except (OSError, ValueError) as e:
+        srv["error"] = f"could not start: {e}"
+        MCP_SERVERS[name] = srv
+        return srv
+    MCP_SERVERS[name] = srv
+    try:
+        _mcp_rpc(srv, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                     "clientInfo": {"name": "OpenKatzeAI", "version": "1"}}, timeout=30)
+        _mcp_rpc(srv, "notifications/initialized", notify=True)
+        res = _mcp_rpc(srv, "tools/list", {}, timeout=30)
+        srv["tools"] = res.get("tools") or []
+    except (ToolError, OSError, ValueError) as e:
+        srv["error"] = str(e)
+    return srv
+
+
+def mcp_connect_all():
+    for cfg in mcp_config_load():
+        try:
+            mcp_connect(cfg)
+        except ToolError:
+            pass
+
+
+def mcp_tool_schemas():
+    """The connected servers' tools, as model tools named mcp__<server>__<tool>."""
+    out = []
+    for name, srv in MCP_SERVERS.items():
+        if srv.get("error"):
+            continue
+        for t in srv.get("tools", []):
+            if not t.get("name"):
+                continue
+            out.append({"type": "function", "function": {
+                "name": f"mcp__{name}__{t['name']}",
+                "description": (t.get("description") or "")[:1024],
+                "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}})
+    return out
+
+
+def mcp_call(full, args):
+    if not experiment_on("mcp"):
+        raise ToolError("The experiment 'External tool servers (MCP)' is switched off.")
+    server, _, tool = full[len("mcp__"):].partition("__")
+    srv = MCP_SERVERS.get(server)
+    if not srv:
+        raise ToolError(f"MCP server '{server}' is not connected.")
+    if srv.get("error"):
+        raise ToolError(f"MCP server '{server}' is not available: {srv['error']}")
+    res = _mcp_rpc(srv, "tools/call", {"name": tool, "arguments": args or {}}, timeout=120)
+    parts = []
+    for c in res.get("content") or []:
+        parts.append(c.get("text") or "" if c.get("type") == "text" else f"[{c.get('type')}]")
+    text = "\n".join(p for p in parts if p) or "(no output)"
+    return "Error from MCP tool: " + text if res.get("isError") else text
+
+
+def mcp_status():
+    cfgs = mcp_config_load()
+    live = {}
+    for name, srv in MCP_SERVERS.items():
+        live[name] = {"connected": not srv.get("error") and srv.get("proc") and srv["proc"].poll() is None,
+                      "error": srv.get("error"), "tools": [t.get("name") for t in srv.get("tools", [])]}
+    return {"servers": [{"name": c.get("name"), "command": c.get("command"), "args": c.get("args") or [],
+                         **live.get(c.get("name"), {"connected": False, "error": "not connected", "tools": []})}
+                        for c in cfgs],
+            "toolSchemas": mcp_tool_schemas()}
+
+
+def mcp_add(cfg):
+    name = str(cfg.get("name") or "").strip()
+    command = str(cfg.get("command") or "").strip()
+    if not name or "__" in name or not command:
+        raise ToolError("Give the server a name (no '__') and a command.")
+    clean = {"name": name, "command": command, "args": cfg.get("args") if isinstance(cfg.get("args"), list) else [],
+             "env": cfg.get("env") if isinstance(cfg.get("env"), dict) else {}}
+    items = [c for c in mcp_config_load() if c.get("name") != name] + [clean]
+    mcp_config_save(items)
+    mcp_connect(clean)
+    return mcp_status()
+
+
+def mcp_remove(name):
+    mcp_disconnect(name)
+    mcp_config_save([c for c in mcp_config_load() if c.get("name") != name])
+    return mcp_status()
+
+
 def run_tool(name, args, folder=None, mode="ask", command_network=False, searxng=""):
     """Carries out one action of the model, for the page (/app/tool) and for background agents alike."""
     if isinstance(args, str):
@@ -2637,6 +2818,8 @@ def run_tool(name, args, folder=None, mode="ask", command_network=False, searxng
             raise ToolError("The experiment 'The model writes its own tools' is switched off.")
         base = workdir(folder) if folder else private_dir(os.path.join(STATE_DIR, "tools-work"))
         return run_custom_tool(name[3:], base, args, sandbox=sandbox, network=network)
+    if isinstance(name, str) and name.startswith("mcp__"):      # a tool from an external MCP server
+        return mcp_call(name, args)
     if name not in TOOLS:
         raise ToolError(f"Unknown action: {name}")
     if name in EXPERIMENT_TOOLS and not experiment_on(EXPERIMENT_TOOLS[name]):
@@ -2864,6 +3047,8 @@ class Handler(SimpleHTTPRequestHandler):
                                     "starting" if LocalSearch.installed() else "none"})
         if url.path == "/app/schedules":
             return self._json(200, {"schedules": _schedules_load()})
+        if url.path == "/app/mcp":
+            return self._json(200, mcp_status())
         if url.path == "/app/conversations":
             query = q.get("search", [""])[0]
             return self._json(200, {"conversations": conversation_search(query) if query else conversation_list()})
@@ -2961,7 +3146,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, result)
         if self.path.startswith("/app/experiments") or self.path.startswith("/app/agents") or self.path.startswith("/app/root") \
                 or self.path.startswith("/app/browser") or self.path.startswith("/app/tools/") \
-                or self.path.startswith("/app/schedules"):
+                or self.path.startswith("/app/schedules") or self.path.startswith("/app/mcp"):
             try:
                 req = json.loads(self._body() or b"{}")
             except ValueError:
@@ -2969,7 +3154,22 @@ class Handler(SimpleHTTPRequestHandler):
             if not isinstance(req, dict):
                 req = {}
             if self.path == "/app/experiments":
-                return self._json(200, {"experiments": set_experiment(str(req.get("name")), req.get("on") is True)})
+                exps = set_experiment(str(req.get("name")), req.get("on") is True)
+                if req.get("name") == "mcp" and req.get("on") is True:
+                    mcp_connect_all()
+                return self._json(200, {"experiments": exps})
+            if self.path == "/app/mcp":
+                if not experiment_on("mcp"):
+                    raise ToolError("The experiment 'External tool servers (MCP)' is switched off.")
+                action = str(req.get("action") or "")
+                if action == "add":
+                    return self._json(200, mcp_add(req))
+                if action == "remove":
+                    return self._json(200, mcp_remove(str(req.get("name"))))
+                if action == "reconnect":
+                    mcp_connect_all()
+                    return self._json(200, mcp_status())
+                raise ToolError("Unknown MCP action.")
             if self.path == "/app/experiments/all-off":
                 for name in EXPERIMENTS:
                     set_experiment(name, False)
@@ -3620,6 +3820,8 @@ def main():
     threading.Thread(target=auto_backup_loop, daemon=True).start()     # daily backup of conversations and memory
     threading.Thread(target=schedules_loop, daemon=True).start()       # recurring agents
     agents_resume()                                                    # pick up agents that a restart interrupted
+    if experiment_on("mcp"):
+        threading.Thread(target=mcp_connect_all, daemon=True).start()  # external tool servers (MCP)
     print(f"OpenKatzeAI is running at {url}")
     # "./start.sh --stop" sends SIGTERM: stop the same clean way as Ctrl+C.
     def on_terminate(*_):

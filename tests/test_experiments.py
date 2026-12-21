@@ -555,5 +555,31 @@ class Browser(Base):
         self.assertIn("offline", str(e.exception))
 
 
+class McpClient(Base):
+    """External tool servers (MCP): connect to a local server over stdio and use its tools."""
+    def setUp(self):
+        super().setUp()
+        s.set_experiment("mcp", True)
+
+    def tearDown(self):
+        for n in list(s.MCP_SERVERS):
+            s.mcp_disconnect(n)
+        super().tearDown()
+
+    def test_connect_list_and_call(self):
+        status = s.mcp_add({"name": "fake", "command": sys.executable, "args": [os.path.join(HERE, "mcp_fake.py")]})
+        srv = next(x for x in status["servers"] if x["name"] == "fake")
+        self.assertTrue(srv["connected"], srv)
+        self.assertIn("echo", srv["tools"])
+        self.assertTrue(any(t["function"]["name"] == "mcp__fake__echo" for t in s.mcp_tool_schemas()))
+        self.assertEqual(s.run_tool("mcp__fake__echo", {"text": "hi"}), "ECHO: hi")
+
+    def test_off_by_default_refuses(self):
+        s.mcp_add({"name": "fake", "command": sys.executable, "args": [os.path.join(HERE, "mcp_fake.py")]})
+        s.set_experiment("mcp", False)
+        with self.assertRaises(s.ToolError):
+            s.run_tool("mcp__fake__echo", {"text": "x"})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,22 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.13.0 – 21 December 2026
+
+**Connect external tool servers (MCP).**
+
+- New experiment **External tool servers (MCP)**: connect local MCP servers
+  (GitHub, filesystem, time, fetch, …) over stdio and the model can use their
+  tools, named `mcp__<server>__<tool>`, in chat and as an agent.
+- **No cloud AI involved.** MCP adds *tools and data* only; your chat model
+  stays local (Ollama). Servers are plain commands you configure in Settings →
+  Experimental, so you decide exactly what connects; tokens/keys go in the
+  command's environment.
+- Backend: a small JSON-RPC-over-stdio client (initialize, tools/list,
+  tools/call) with connect/disconnect, config saved privately, auto-connect on
+  start, and a `/app/mcp` API. Switching the experiment off disconnects every
+  server. Fake MCP server + tests added.
+
 ## 1.12.0 – 21 December 2026
 
 **A graphical installer, vision for agents, and the embedding model out of the box.**
