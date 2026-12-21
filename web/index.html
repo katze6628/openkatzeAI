@@ -273,6 +273,15 @@
       <div class="row2" style="margin-top:8px"><input id="projName" placeholder="New project name" style="flex:1"><button class="btn primary" id="projSave">Save current as project</button></div>
     </details>
 
+    <details class="section" id="secDocs">
+      <summary>Documentation</summary>
+      <p class="explain">A private knowledge base the model can search when it is unsure how something works. Everything is embedded and stored on this computer — nothing is sent anywhere.</p>
+      <div id="docsList"></div>
+      <div style="margin-top:10px"><span class="explain" style="margin:0 0 4px">Built-in references (one click to add):</span><div id="docsBuiltins" class="row2" style="flex-wrap:wrap;gap:6px;margin-top:4px"></div></div>
+      <div class="row2" style="margin-top:10px"><input id="docsPath" placeholder="Full path to a docs folder or file on this computer" style="flex:1"><button class="btn primary" id="docsAdd">Add</button></div>
+      <div class="row2" style="margin-top:8px"><button class="btn small" id="docsReindex">Reindex now</button><span id="docsStatus" class="explain" style="margin:0"></span></div>
+    </details>
+
     <details class="section" id="secToolPerms">
       <summary>Tool permissions</summary>
       <p class="explain">Decide per tool whether the model may use it: ask each time, always allow, or never.</p>

@@ -859,6 +859,149 @@ def conv_semantic_search(query, k=8):
             for sc, cid, title, text in scored[:k]]
 
 
+# --- Knowledge base: documentation the model can search when it is unsure -------------------------
+DOC_EXT = {".md", ".txt", ".rst", ".text", ".markdown", ".html", ".htm"}
+DOC_BUILTINS = [
+    {"id": "builtin-python", "name": "Python reference (built-in)", "path": "knowledge/python.md"},
+    {"id": "builtin-c", "name": "C reference (built-in)", "path": "knowledge/c.md"},
+    {"id": "builtin-cpp", "name": "C++ reference (built-in)", "path": "knowledge/cpp.md"},
+]
+
+
+def docs_sources_path():
+    return os.path.join(STATE_DIR, "docs-sources.json")
+
+
+def docs_sources_load():
+    try:
+        with open(docs_sources_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def docs_sources_save(items):
+    try:
+        private_dir(STATE_DIR)
+        safe_write(docs_sources_path(), json.dumps(items, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+
+
+def _doc_source_root(src):
+    p = src.get("path") or ""
+    return p if os.path.isabs(p) else os.path.join(APP_DIR, p)
+
+
+def _doc_read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return ""
+    if path.lower().endswith((".html", ".htm")):
+        p = TextExtractor()
+        p.feed(text)
+        return p.text()
+    return text
+
+
+def _docs_index_path():
+    return os.path.join(STATE_DIR, "rag", "docs.json")
+
+
+def docs_index_update():
+    """Embed the documentation sources so they can be searched by meaning. Incremental by file mtime."""
+    path = _docs_index_path()
+    idx = {"model": EMBED_MODEL, "files": {}}
+    try:
+        with open(path, encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict) and loaded.get("model") == EMBED_MODEL:
+            idx = loaded
+    except (OSError, ValueError):
+        pass
+    files, seen = idx.setdefault("files", {}), set()
+    for src in docs_sources_load():
+        root = _doc_source_root(src)
+        paths = []
+        if os.path.isfile(root):
+            paths = [root]
+        elif os.path.isdir(root):
+            for dp, dns, fns in os.walk(root):
+                dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith(".")]
+                paths += [os.path.join(dp, fn) for fn in fns if os.path.splitext(fn)[1].lower() in DOC_EXT]
+        for fp in paths:
+            try:
+                st = os.stat(fp)
+            except OSError:
+                continue
+            if not st.st_size or st.st_size > 2_000_000:
+                continue
+            key = fp
+            seen.add(key)
+            if files.get(key) and files[key].get("mtime") == int(st.st_mtime):
+                continue
+            text = _doc_read(fp)
+            if not text.strip():
+                files.pop(key, None)
+                continue
+            files[key] = {"mtime": int(st.st_mtime), "source": src.get("name") or src.get("id"),
+                          "rel": os.path.basename(fp), "chunks": [{"start": s, "text": t} for s, t in _chunk_text(text)]}
+    for key in [k for k in files if k not in seen]:
+        files.pop(key)
+    todo = [ch for meta in files.values() for ch in meta["chunks"] if "vec" not in ch]
+    for i in range(0, len(todo), 64):
+        batch = todo[i:i + 64]
+        for ch, v in zip(batch, _embed([ch["text"] for ch in batch])):
+            ch["vec"] = v
+    try:
+        private_dir(os.path.dirname(path))
+        safe_write(path, json.dumps(idx, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+    return idx
+
+
+def docs_search(query, k=5):
+    query = (query or "").strip()
+    if not query:
+        return []
+    idx = docs_index_update()
+    qv = _embed([query])[0]
+    scored = []
+    for meta in idx.get("files", {}).values():
+        for ch in meta.get("chunks", []):
+            if "vec" in ch:
+                scored.append((_cosine(qv, ch["vec"]), meta.get("source", ""), meta.get("rel", ""), ch["text"]))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [{"source": src, "file": rel, "text": text[:700], "score": round(sc, 3)}
+            for sc, src, rel, text in scored[:k]]
+
+
+def docs_status():
+    counts = {}
+    try:
+        with open(_docs_index_path(), encoding="utf-8") as f:
+            for meta in (json.load(f).get("files") or {}).values():
+                counts[meta.get("source", "?")] = counts.get(meta.get("source", "?"), 0) + 1
+    except (OSError, ValueError):
+        pass
+    srcs = docs_sources_load()
+    return {"sources": [{**s, "indexed_files": counts.get(s.get("name") or s.get("id"), 0)} for s in srcs],
+            "builtins": DOC_BUILTINS}
+
+
+def tool_search_docs(_base, args):
+    """Search the documentation knowledge base by meaning. Use it when you are unsure how something works."""
+    hits = docs_search(args.get("query") or "", k=max(1, min(int(args.get("k") or 5), 15)))
+    if not hits:
+        return ("No documentation is indexed yet (add sources in Settings, or the embedding model is missing). "
+                "Answer from what you know.")
+    return "\n\n".join(f"[{h['source']} · {h['file']} · score {h['score']}]\n{h['text']}" for h in hits)
+
+
 def tool_search_files(base, args):
     pattern = (args.get("pattern") or "").strip()
     if not pattern:
@@ -1824,6 +1967,7 @@ TOOLS = {
     "find_files": tool_find_files,
     "repo_map": tool_repo_map,
     "semantic_search": tool_semantic_search,
+    "search_docs": tool_search_docs,
     "write_file": tool_write_file,
     "edit_file": tool_edit_file,
     "apply_patch": tool_apply_patch,
@@ -3501,6 +3645,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"schedules": _schedules_load()})
         if url.path == "/app/prompts":
             return self._json(200, {"prompts": prompts_load()})
+        if url.path == "/app/docs":
+            return self._json(200, docs_status())
         if url.path == "/app/mcp":
             return self._json(200, mcp_status())
         if url.path == "/app/conversations":
@@ -3614,6 +3760,37 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"prompts": prompts_add(req if isinstance(req, dict) else {})})
         if self.path.startswith("/app/prompts/") and self.path.endswith("/delete"):
             return self._json(200, {"prompts": prompts_remove(self.path.split("/")[3])})
+        if self.path == "/app/docs":
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict):
+                req = {}
+            action = str(req.get("action") or "")
+            items = docs_sources_load()
+            if action == "add":
+                path = str(req.get("path") or "").strip()
+                name = str(req.get("name") or os.path.basename(path.rstrip("/")) or path).strip()
+                if not path or not (os.path.isabs(path) and os.path.exists(path)):
+                    raise ToolError("Give the full path to an existing folder or file of documentation.")
+                sid = "doc-" + secrets.token_hex(5)
+                items = [s for s in items if s.get("path") != path] + [{"id": sid, "name": name, "path": path}]
+                docs_sources_save(items)
+            elif action == "add_builtin":
+                b = next((x for x in DOC_BUILTINS if x["id"] == req.get("id")), None)
+                if not b:
+                    raise ToolError("Unknown built-in documentation pack.")
+                if not any(s.get("id") == b["id"] for s in items):
+                    docs_sources_save(items + [dict(b)])
+            elif action == "remove":
+                docs_sources_save([s for s in items if s.get("id") != req.get("id")])
+            elif action == "reindex":
+                pass
+            else:
+                raise ToolError("Unknown docs action.")
+            threading.Thread(target=docs_index_update, daemon=True).start()   # (re)build in the background
+            return self._json(200, docs_status())
         if self.path.startswith("/app/experiments") or self.path.startswith("/app/agents") or self.path.startswith("/app/root") \
                 or self.path.startswith("/app/browser") or self.path.startswith("/app/tools/") \
                 or self.path.startswith("/app/schedules") or self.path.startswith("/app/mcp"):

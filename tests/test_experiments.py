@@ -668,6 +668,38 @@ class SecretGuard(Base):
         self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123", out)
 
 
+class KnowledgeBase(Base):
+    """Documentation search: built-in Python/C/C++ packs, embedded locally and searched by meaning."""
+    def test_builtin_packs_index_and_search(self):
+        py = next(b for b in s.DOC_BUILTINS if "python" in b["id"])
+        c = next(b for b in s.DOC_BUILTINS if b["id"].endswith("-c"))
+        s.docs_sources_save([dict(py), dict(c)])
+        idx = s.docs_index_update()
+        self.assertTrue(idx["files"], "built-in docs should produce an index")
+        self.assertTrue(all("vec" in ch for m in idx["files"].values() for ch in m["chunks"]))
+        hits = s.docs_search("list comprehension generator", k=5)
+        self.assertTrue(hits)
+        self.assertIn("Python", hits[0]["source"])
+        hits = s.docs_search("pointer malloc free memory", k=5)
+        self.assertIn("C", hits[0]["source"])
+        # the index is on disk and nothing left the machine
+        self.assertTrue(os.path.exists(os.path.join(s.STATE_DIR, "rag", "docs.json")))
+
+    def test_search_docs_tool(self):
+        s.docs_sources_save([dict(next(b for b in s.DOC_BUILTINS if "cpp" in b["id"]))])
+        s.docs_index_update()
+        out = s.run_tool("search_docs", {"query": "smart pointer unique_ptr RAII"})
+        self.assertIn("C++", out)
+        self.assertIsInstance(s.run_tool("search_docs", {"query": "nothing matches zzz"}), str)
+
+    def test_status_counts_indexed_files(self):
+        s.docs_sources_save([dict(next(b for b in s.DOC_BUILTINS if "python" in b["id"]))])
+        s.docs_index_update()
+        st = s.docs_status()
+        self.assertEqual(st["sources"][0]["indexed_files"], 1)
+        self.assertTrue(any("python" in b["id"] for b in st["builtins"]))
+
+
 class McpClient(Base):
     """External tool servers (MCP): connect to a local server over stdio and use its tools."""
     def setUp(self):

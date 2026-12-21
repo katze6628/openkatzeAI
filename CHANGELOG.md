@@ -3,6 +3,25 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.25.0 – 21 December 2026
+
+**Documentation knowledge base.**
+
+- New **Documentation** section in Settings. Point it at folders or files of
+  docs on this computer (Markdown, text, reStructuredText, HTML) and they are
+  embedded locally with the same embedding model used for the work folder — so
+  nothing leaves the machine. Sources are listed with how many files are indexed;
+  remove or reindex at any time.
+- **Built-in references** for **Python**, **C** and **C++**: concise, original
+  cheat-sheets shipped with the app. Add any of them with one click. They cover
+  the core language, common standard-library calls, idioms and the usual
+  gotchas — enough for the model to check itself rather than guess. Add your own
+  doc folders for depth (e.g. a local copy of a library's manual).
+- New **`search_docs`** tool: searches that knowledge base by meaning. It becomes
+  available to the model automatically once at least one source is added, and it
+  uses it when it is unsure how something works — before guessing. Indexing is
+  incremental (only changed files are re-embedded) and runs in the background.
+
 ## 1.24.0 – 21 December 2026
 
 **Auto-format.**

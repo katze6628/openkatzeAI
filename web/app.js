@@ -965,6 +965,7 @@ function toolLabel(name, a){
     search_files: "Searches files for: " + (a.pattern || ""),
     find_files:   "Finds files: " + (a.pattern || ""),
     semantic_search: "Searches by meaning: " + (a.query || ""),
+    search_docs:  "Looks it up in the docs: " + (a.query || ""),
     repo_map:     "Maps the codebase" + (a.query ? ": " + a.query : ""),
     write_file:   (a.append ? "Adds to " : "Writes ") + (a.path || ""),
     edit_file:    "Edits " + (a.path || ""),
@@ -1194,8 +1195,14 @@ const TOOLS_MEMORY = [
   fn("save_memory", "Remember an important fact for future conversations: new information you found online that is newer than your own knowledge, or something the user wants you to remember. Short and concrete.",
     {fact: {type: "string", description: "The fact in one sentence, with a date or source when relevant"}}, ["fact"]),
 ];
+const TOOLS_DOCS = [
+  fn("search_docs", "Search the local documentation knowledge base by meaning (language references, manuals, and any doc folders the user added). It all stays on this machine. Use it when you are unsure how a function, syntax or library works, before guessing. Returns the most relevant passages with their source.",
+    {query: {type: "string", description: "What you want to look up, in your own words"}, k: {type: "integer", description: "How many passages to return (default 5)"}}, ["query"]),
+];
 /* Experiments (Settings > Experimental): extra, risky actions, only while switched on. */
 let exp = {experiments: {}, names: {}, tools: [], root: {}, browser: {}, agents: []};
+let docs = {sources: [], builtins: []};
+async function loadDocs(){ try{ docs = await (await api("/app/docs")).json(); }catch(e){ docs = {sources: [], builtins: []}; } }
 const expOn = name => !!(exp.experiments && exp.experiments[name]);
 const TOOLS_BROWSER = [
   fn("browser_open", "Open a web address in the user's own browser (where the user is signed in to their accounts). Returns the visible text and a numbered list of links, buttons and fields.",
@@ -1238,7 +1245,7 @@ function customToolList(){
 }
 function webOn(){ return !!settings.internet && !settings.offline; }
 function toolList(){
-  return [...(webOn() ? TOOLS_WEB : []), ...TOOLS_MEMORY, ...(settings.folder ? TOOLS_FOLDER : []),
+  return [...(webOn() ? TOOLS_WEB : []), ...TOOLS_MEMORY, ...((docs.sources && docs.sources.length) ? TOOLS_DOCS : []), ...(settings.folder ? TOOLS_FOLDER : []),
     ...(expOn("browser") && !settings.offline ? TOOLS_BROWSER : []),
     ...(expOn("tools") ? [...TOOLS_SELFMADE, ...customToolList()] : []),
     ...(expOn("root") ? TOOLS_ROOT : []), ...(expOn("models") ? TOOLS_MODELS : []),
@@ -1925,6 +1932,7 @@ function paletteCommands(){
     {label: "Switch theme (system → dark → light)", run: () => { settings.theme = settings.theme === "system" ? "dark" : settings.theme === "dark" ? "light" : "system"; saveSettings(); applyAppearance(); drawAppearance(); toast("Theme: " + settings.theme); }},
     {label: "Prompt library", run: () => openLibrary()},
     {label: "Projects", run: () => openSettings("secProjects")},
+    {label: "Documentation (knowledge base)", run: () => openSettings("secDocs")},
     {label: "Tool permissions", run: () => openSettings("secToolPerms")},
     {label: "Activity in this chat", run: () => openActivity()},
     {label: "Network activity (what left this computer)", run: () => { openSettings("secPrivacy"); setTimeout(() => $("#netShow") && $("#netShow").click(), 200); }},
@@ -2100,6 +2108,7 @@ async function openSettings(section){
   closeMenu();
   if(typeof section === "string" && section) $("#" + section).open = true;
   drawProjects(); drawToolPolicy(); drawAppearance();
+  loadDocs().then(drawDocs);
   $("#optLang").value = settings.lang;
   $("#optCtx").value = String(settings.ctx);
   if(settings.model) await getInfo(settings.model);
@@ -2330,6 +2339,37 @@ $("#projSave") && ($("#projSave").onclick = () => {
   toast(`Saved project "${name}".`);
 });
 drawProjects();
+
+/* Documentation knowledge base: doc folders the model can search when unsure. All local. */
+function drawDocs(){
+  const el = $("#docsList"); if(!el) return;
+  const srcs = docs.sources || [];
+  el.innerHTML = srcs.length ? srcs.map(src =>
+    `<div class="bk"><span><b>${esc(src.name || src.id)}</b><br><span class="explain" style="margin:0">${esc(src.path || "built-in")} · ${src.indexed_files || 0} file${src.indexed_files === 1 ? "" : "s"} indexed</span></span>`
+    + `<button class="btn small" data-docdel="${esc(src.id)}">Remove</button></div>`).join("")
+    : `<span class="explain">No documentation added yet. Add the built-in references below, or point to a folder of docs on this computer.</span>`;
+  el.querySelectorAll("[data-docdel]").forEach(b => b.onclick = () => docsAction({action: "remove", id: b.dataset.docdel}));
+  const have = new Set(srcs.map(s => s.id));
+  const bl = $("#docsBuiltins"); if(bl) bl.innerHTML = (docs.builtins || []).map(b =>
+    `<button class="btn small" data-docadd="${esc(b.id)}"${have.has(b.id) ? " disabled" : ""}>${have.has(b.id) ? "✓ " : "+ "}${esc(b.name)}</button>`).join("");
+  bl && bl.querySelectorAll("[data-docadd]").forEach(b => b.onclick = () => docsAction({action: "add_builtin", id: b.dataset.docadd}));
+}
+async function docsAction(body){
+  try{
+    $("#docsStatus").textContent = "Working…";
+    docs = await (await api("/app/docs", {method: "POST", body: JSON.stringify(body)})).json();
+    $("#docsStatus").textContent = "Indexing in the background — searchable in a moment.";
+    drawDocs();
+    setTimeout(() => loadDocs().then(drawDocs), 2500);
+  }catch(e){ $("#docsStatus").textContent = e.message; }
+}
+$("#docsAdd") && ($("#docsAdd").onclick = () => {
+  const path = $("#docsPath").value.trim(); if(!path){ toast("Give the full path to a docs folder or file."); return; }
+  $("#docsPath").value = ""; docsAction({action: "add", path});
+});
+$("#docsPath") && ($("#docsPath").onkeydown = e => { if(e.key === "Enter"){ e.preventDefault(); $("#docsAdd").click(); } });
+$("#docsReindex") && ($("#docsReindex").onclick = () => docsAction({action: "reindex"}));
+drawDocs();
 $("#optLang").onchange = e => { settings.lang = e.target.value; saveSettings(); };
 $("#optCmdNet").onchange = e => { settings.commandNetwork = e.target.checked; saveSettings(); };
 $("#optCtx").onchange = e => { settings.ctx = Number(e.target.value); saveSettings(); drawMeter(); loaded = []; preload(settings.model); };
@@ -2949,6 +2989,7 @@ document.addEventListener("keydown", e => {
   await refreshLoaded();
   showWhatIsNew();
   loadExperiments();
+  loadDocs();
   checkHealth();
   checkUpdate();
   if(!models.length && !status.text().startsWith("Error:")) openWizard();
