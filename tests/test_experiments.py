@@ -580,6 +580,24 @@ class PromptLibrary(Base):
             s.prompts_add({"title": "", "body": ""})
 
 
+class RepoMap(Base):
+    def test_lists_symbols(self):
+        with open(os.path.join(self.work, "mod.py"), "w") as f:
+            f.write("class Thing:\n    def method_a(self):\n        pass\n\ndef helper():\n    return 1\n")
+        with open(os.path.join(self.work, "app.js"), "w") as f:
+            f.write("export function doIt(){}\nclass Widget {}\nconst run = () => {}\n")
+        out = s.run_tool("repo_map", {}, folder=self.work, mode="free")
+        self.assertIn("class Thing", out)
+        self.assertIn("def helper", out)
+        self.assertIn("method method_a", out)
+        self.assertIn("function doIt", out)
+        self.assertIn("class Widget", out)
+        # query filters by name
+        q = s.run_tool("repo_map", {"query": "helper"}, folder=self.work, mode="free")
+        self.assertIn("helper", q)
+        self.assertNotIn("doIt", q)
+
+
 class GitTools(Base):
     def _git(self, *a):
         subprocess.run(["git", *a], cwd=self.work, check=True, capture_output=True)

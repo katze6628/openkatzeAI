@@ -3,6 +3,15 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.23.0 – 21 December 2026
+
+**Codebase map.**
+
+- **`repo_map`** tool: a quick overview of the work folder's code — the classes,
+  functions and types in each file (Python, JS/TS, Go, Rust, Ruby), with line
+  numbers. The model (and agents) can grasp a project's structure without reading
+  every file. Optional `path` to scope and `query` to keep only matching names.
+
 ## 1.22.0 – 21 December 2026
 
 **Git tools.**

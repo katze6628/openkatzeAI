@@ -585,6 +585,76 @@ def tool_find_files(base, args):
     return "\n".join(hits) + (f"\n[showing the first {MAX_LISTING}]" if len(hits) >= MAX_LISTING else "")
 
 
+# A quick map of a codebase: top-level symbols (classes, functions, types) per file, by simple patterns.
+EXT_SYMBOLS = {
+    ".py": [(re.compile(r"^class\s+([A-Za-z_]\w*)"), "class"),
+            (re.compile(r"^def\s+([A-Za-z_]\w*)"), "def"),
+            (re.compile(r"^\s+def\s+([A-Za-z_]\w*)"), "method")],
+    ".js": "js", ".jsx": "js", ".ts": "js", ".tsx": "js", ".mjs": "js", ".cjs": "js",
+    ".go": [(re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)"), "func"),
+            (re.compile(r"^type\s+([A-Za-z_]\w*)"), "type")],
+    ".rs": [(re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_]\w*)"), "fn"),
+            (re.compile(r"^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z_]\w*)"), "type")],
+    ".rb": [(re.compile(r"^\s*(?:class|module)\s+([A-Za-z_]\w*)"), "class"),
+            (re.compile(r"^\s*def\s+([A-Za-z_][\w?!]*)"), "def")],
+}
+EXT_SYMBOLS["_js"] = [
+    (re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)"), "function"),
+    (re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)"), "class"),
+    (re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"), "const"),
+]
+
+
+def tool_repo_map(base, args):
+    """A map of the codebase: the classes, functions and types in each file, so you can navigate without
+    reading everything. Optional path to scope, and query to keep only matching symbol names."""
+    root = inside(base, args.get("path") or ".")
+    if not os.path.isdir(root):
+        raise ToolError("Folder not found.")
+    query = str(args.get("query") or "").strip().lower()
+    out, files, symbols = [], 0, 0
+    for dirpath, dirnames, filenames in sorted(os.walk(root)):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+        for fn in sorted(filenames):
+            ext = os.path.splitext(fn)[1].lower()
+            rules = EXT_SYMBOLS.get(ext)
+            if rules == "js":
+                rules = EXT_SYMBOLS["_js"]
+            if not isinstance(rules, list):
+                continue
+            full = os.path.join(dirpath, fn)
+            try:
+                if os.path.getsize(full) > 500_000:
+                    continue
+                with open(full, encoding="utf-8", errors="replace") as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                continue
+            found = []
+            for i, line in enumerate(lines, 1):
+                for rx, kind in rules:
+                    m = rx.match(line)
+                    if m:
+                        name = m.group(1)
+                        if query and query not in name.lower():
+                            continue
+                        found.append(f"  {kind} {name} (L{i})")
+                        symbols += 1
+                        break
+                if symbols > 4000:
+                    break
+            if found:
+                out.append(os.path.relpath(full, base) + "\n" + "\n".join(found))
+                files += 1
+            if files >= 400 or symbols > 4000:
+                break
+        if files >= 400 or symbols > 4000:
+            break
+    if not out:
+        return "No code symbols found" + (f" matching '{query}'" if query else "") + " in this folder."
+    return f"Code map ({files} files, {symbols} symbols):\n\n" + "\n\n".join(out)
+
+
 # --- Semantic search (RAG): find text by meaning, using local embeddings from Ollama ----------------
 EMBED_MODEL = os.environ.get("OPENKATZEAI_EMBED_MODEL", "nomic-embed-text")
 RAG_MAX_FILE = 300_000          # bytes; larger files are skipped
@@ -1708,6 +1778,7 @@ TOOLS = {
     "read_file": tool_read_file,
     "search_files": tool_search_files,
     "find_files": tool_find_files,
+    "repo_map": tool_repo_map,
     "semantic_search": tool_semantic_search,
     "write_file": tool_write_file,
     "edit_file": tool_edit_file,
@@ -1720,8 +1791,8 @@ TOOLS = {
     "fetch_url": tool_fetch_url,
     "save_memory": tool_save_memory,
 }
-FOLDER_TOOLS = {"list_files", "read_file", "search_files", "find_files", "semantic_search", "write_file",
-                "edit_file", "apply_patch", "run_checks", "git", "git_commit", "run_command"}
+FOLDER_TOOLS = {"list_files", "read_file", "search_files", "find_files", "repo_map", "semantic_search",
+                "write_file", "edit_file", "apply_patch", "run_checks", "git", "git_commit", "run_command"}
 
 
 # ---------------------------------------------------------------------------
