@@ -58,7 +58,7 @@ function load(key, fallback){ try{ const v = localStorage.getItem(key); return v
 function store(key, value){ try{ localStorage.setItem(key, JSON.stringify(value)); return true; }catch{ return false; } }
 
 const settings = Object.assign(
-  {mode: "ask", lang: "auto", ctx: 0, internet: true, offline: false, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}, theme: "system", accent: "default"},
+  {mode: "ask", lang: "auto", ctx: 0, internet: true, offline: false, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}, theme: "system", accent: "default", toolPolicy: {}, projects: [], project: ""},
   load("okai.settings", null) || {});
 const ACCENTS = {
   default: null,
@@ -1141,7 +1141,10 @@ function sourcesHtml(list){
     return `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(x.url)}"><span class="n">${n + 1}</span>${esc(host)}${x.title ? " · " + esc(x.title) : ""}</a>`;
   }).join("") + `</div>`;
 }
+function policyKey(name){ return String(name).startsWith("my_") ? "run_command" : name; }
 function needsPermission(name, args){
+  const pol = (settings.toolPolicy || {})[policyKey(name)];
+  if(pol === "allow") return false;                        // you chose to always allow this tool
   if(settings.mode === "free") return false;
   if(name === "run_root_command") return true;             // root: always ask, except in Fully free
   if(String(name).startsWith("my_")) name = "run_command";  // a self-made tool runs like a command
@@ -1406,6 +1409,11 @@ async function answer(model){
         const name = call.function && call.function.name;
         const args = argsOf(call);
         const t = {role: "tool", tool_name: name, content: "", _args: args};
+        if((settings.toolPolicy || {})[policyKey(name)] === "never"){
+          t.content = "This tool is turned off in your settings; do not use it, choose another approach.";
+          t._denied = true;
+          current.messages.push(t); update(current.messages.length - 1); continue;
+        }
         if(needsPermission(name, args)){
           const reply = await askPermission(name, args);
           if(reply === "stop") throw new DOMException("stopped", "AbortError");
@@ -1753,6 +1761,8 @@ function paletteCommands(){
     {label: "Appearance (theme & accent)", run: () => openSettings("secAppearance")},
     {label: "Switch theme (system → dark → light)", run: () => { settings.theme = settings.theme === "system" ? "dark" : settings.theme === "dark" ? "light" : "system"; saveSettings(); applyAppearance(); drawAppearance(); toast("Theme: " + settings.theme); }},
     {label: "Prompt library", run: () => openLibrary()},
+    {label: "Projects", run: () => openSettings("secProjects")},
+    {label: "Tool permissions", run: () => openSettings("secToolPerms")},
     {label: "Activity in this chat", run: () => openActivity()},
     {label: "Keyboard shortcuts", key: "?", run: () => $("#helpDialog").showModal()},
     {label: "Download last answer as Markdown", run: downloadLastAnswer},
@@ -1925,6 +1935,7 @@ async function exportChat(id){
 async function openSettings(section){
   closeMenu();
   if(typeof section === "string" && section) $("#" + section).open = true;
+  drawProjects(); drawToolPolicy(); drawAppearance();
   $("#optLang").value = settings.lang;
   $("#optCtx").value = String(settings.ctx);
   if(settings.model) await getInfo(settings.model);
@@ -2098,6 +2109,63 @@ function drawAppearance(){
 }
 if($("#optTheme")) $("#optTheme").onchange = e => { settings.theme = e.target.value; saveSettings(); applyAppearance(); };
 drawAppearance();
+
+/* Tool permissions: per-tool ask / allow / never. */
+const POLICY_TOOLS = [
+  ["run_command", "Run commands"], ["run_root_command", "Run as root"],
+  ["write_file", "Write files"], ["edit_file", "Edit files"], ["apply_patch", "Patch files"],
+  ["web_search", "Web search"], ["fetch_url", "Open web pages"], ["save_memory", "Save memories"],
+  ["semantic_search", "Semantic search"],
+];
+function drawToolPolicy(){
+  const el = $("#toolPolicyList"); if(!el) return;
+  settings.toolPolicy = settings.toolPolicy || {};
+  el.innerHTML = POLICY_TOOLS.map(([k, label]) => {
+    const v = settings.toolPolicy[k] || "ask";
+    return `<div class="policy-row"><span style="flex:1">${esc(label)} <code class="explain">${esc(k)}</code></span>
+      <select data-pol="${esc(k)}">
+        <option value="ask"${v === "ask" ? " selected" : ""}>Ask each time</option>
+        <option value="allow"${v === "allow" ? " selected" : ""}>Always allow</option>
+        <option value="never"${v === "never" ? " selected" : ""}>Never</option></select></div>`;
+  }).join("");
+  el.querySelectorAll("[data-pol]").forEach(s2 => s2.onchange = () => {
+    if(s2.value === "ask") delete settings.toolPolicy[s2.dataset.pol]; else settings.toolPolicy[s2.dataset.pol] = s2.value;
+    saveSettings();
+  });
+}
+drawToolPolicy();
+
+/* Projects: a saved folder + model + persona you can switch to. */
+function drawProjects(){
+  const el = $("#projectList"); if(!el) return;
+  settings.projects = settings.projects || [];
+  el.innerHTML = settings.projects.length ? settings.projects.map(p =>
+    `<div class="bk"><span>${p.id === settings.project ? "● " : ""}<b>${esc(p.name)}</b><br><span class="explain" style="margin:0">${esc(p.folder || "no folder")} · ${esc(p.model ? shortName(p.model) : "default model")}${p.instructions ? " · persona" : ""}</span></span>`
+    + `<span style="white-space:nowrap"><button class="btn small" data-projuse="${esc(p.id)}">Switch</button><button class="btn small" data-projdel="${esc(p.id)}">Delete</button></span></div>`).join("")
+    : `<span class="explain">No projects yet. Set a folder, model and (optionally) a persona, then save them as a project.</span>`;
+  el.querySelectorAll("[data-projuse]").forEach(b => b.onclick = () => useProject(b.dataset.projuse));
+  el.querySelectorAll("[data-projdel]").forEach(b => b.onclick = () => { settings.projects = settings.projects.filter(p => p.id !== b.dataset.projdel); if(settings.project === b.dataset.projdel) settings.project = ""; saveSettings(); drawProjects(); });
+}
+function useProject(id){
+  const p = (settings.projects || []).find(x => x.id === id); if(!p) return;
+  settings.project = id;
+  settings.folder = p.folder || "";
+  settings.instructions = p.instructions || "";
+  if($("#optInstructions")) $("#optInstructions").value = settings.instructions;
+  saveSettings();
+  if(p.model && models.some(m => m.name === p.model)) selectModel(p.model);
+  drawChips(); drawProjects();
+  toast(`Project "${p.name}" is active for new chats.`, 5000);
+}
+$("#projSave") && ($("#projSave").onclick = () => {
+  const name = $("#projName").value.trim(); if(!name){ toast("Give the project a name."); return; }
+  const id = "proj-" + Math.random().toString(36).slice(2, 8);
+  settings.projects = settings.projects || [];
+  settings.projects.push({id, name, folder: settings.folder || "", model: settings.model || "", instructions: settings.instructions || ""});
+  settings.project = id; $("#projName").value = ""; saveSettings(); drawProjects();
+  toast(`Saved project "${name}".`);
+});
+drawProjects();
 $("#optLang").onchange = e => { settings.lang = e.target.value; saveSettings(); };
 $("#optCmdNet").onchange = e => { settings.commandNetwork = e.target.checked; saveSettings(); };
 $("#optCtx").onchange = e => { settings.ctx = Number(e.target.value); saveSettings(); drawMeter(); loaded = []; preload(settings.model); };
@@ -2662,13 +2730,21 @@ $("#send").onclick = send;
 $("#cancelEdit").onclick = cancelEdit;
 document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => b.closest("dialog").close());
 let searchTimer;
+let semanticChats = false;
+$("#semToggle") && ($("#semToggle").onclick = () => {
+  semanticChats = !semanticChats;
+  $("#semToggle").classList.toggle("on", semanticChats);
+  toast(semanticChats ? "Searching conversations by meaning." : "Searching by words.");
+  if($("#searchChats").value.trim()) $("#searchChats").dispatchEvent(new Event("input"));
+});
 $("#searchChats").oninput = e => {
   clearTimeout(searchTimer);
   const q = e.target.value.trim();
   if(!q){ searchResults = null; drawList(); return; }
   searchTimer = setTimeout(async () => {
-    try{ searchResults = (await (await api("/app/conversations?search=" + encodeURIComponent(q))).json()).conversations || []; }
-    catch{ searchResults = []; }
+    const url = "/app/conversations?search=" + encodeURIComponent(q) + (semanticChats ? "&semantic=1" : "");
+    try{ searchResults = (await (await api(url)).json()).conversations || []; }
+    catch(err){ searchResults = []; if(semanticChats) toast("Meaning search needs the embedding model: ollama pull nomic-embed-text", 8000); }
     if($("#searchChats").value.trim() === q) drawList();
   }, 250);
 };

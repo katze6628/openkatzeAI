@@ -12,7 +12,7 @@
 <aside id="sidebar">
   <div class="logo"><img src="icon.svg" alt="">OpenKatzeAI</div>
   <button id="newChat" class="btn primary" title="New chat (Ctrl+Shift+O)">New chat</button>
-  <input id="searchChats" type="search" placeholder="Search conversations… (Ctrl+K)" spellcheck="false">
+  <div class="searchrow"><input id="searchChats" type="search" placeholder="Search conversations… (Ctrl+K)" spellcheck="false"><button id="semToggle" class="btn small" title="Search by meaning (uses the embedding model)">≈</button></div>
   <div id="chatList"></div>
   <div class="bottom"><button id="libraryBtn" class="btn">Prompt library</button><button id="settingsBtn" class="btn">Settings and models</button><button id="quitBtn" class="btn" title="Stops OpenKatzeAI and the local search engine, and frees the graphics card">Stop OpenKatzeAI</button></div>
 </aside>
@@ -263,6 +263,19 @@
     <p class="explain">Tell the model how to behave: who you are, how it should answer, a personality, rules. These instructions are added to every conversation and take priority.</p>
     <textarea id="optInstructions" spellcheck="false" placeholder="For example: I am a programmer from Amsterdam. Be brief and to the point. Call me by my first name, Katze."></textarea>
     <div class="explain" id="instructionsStatus" style="margin-top:4px"></div>
+
+    <details class="section" id="secProjects">
+      <summary>Projects</summary>
+      <p class="explain">A project is a saved work folder + model + persona. Switch to set them all at once for new chats.</p>
+      <div id="projectList"></div>
+      <div class="row2" style="margin-top:8px"><input id="projName" placeholder="New project name" style="flex:1"><button class="btn primary" id="projSave">Save current as project</button></div>
+    </details>
+
+    <details class="section" id="secToolPerms">
+      <summary>Tool permissions</summary>
+      <p class="explain">Decide per tool whether the model may use it: ask each time, always allow, or never.</p>
+      <div id="toolPolicyList"></div>
+    </details>
 
     <details class="section" id="secAppearance">
       <summary>Appearance</summary>

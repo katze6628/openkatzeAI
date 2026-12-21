@@ -352,3 +352,11 @@ kbd{display:inline-block;border:1px solid var(--border);border-bottom-width:2px;
 .act-ok{color:#1a9e5a}.act-deny{color:#e0a000}.act-err{color:#e0533a}
 #updateBar{background:var(--accent-grad);color:#fff;padding:7px 14px;font-size:14px;text-align:center}
 #updateBar button{color:#fff;text-decoration:underline;margin-left:8px}
+
+/* v1.18 — conversation meaning-search, projects, tool policy */
+.searchrow{display:flex;gap:6px;margin:0 14px 8px}
+.searchrow #searchChats{margin:0;flex:1}
+#semToggle{flex:none;border:1px solid var(--border)}
+#semToggle.on{background:var(--accent-grad);color:#fff;border-color:transparent}
+.policy-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:14px}
+.policy-row code{flex:1}

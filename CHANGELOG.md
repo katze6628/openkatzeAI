@@ -3,6 +3,20 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.18.0 – 21 December 2026
+
+**Find, organise and control — three everyday-use upgrades.**
+
+- **Search your conversations by meaning.** Next to the chat search box, the ≈
+  button switches to semantic search over all your chats (uses the local
+  embedding model), so you can find a conversation even without the exact words.
+- **Projects.** Save a work folder + model + persona as a project (Settings →
+  Projects or the command palette) and switch to set them all at once for new
+  chats.
+- **Tool permissions.** Decide per tool whether the model may use it: ask each
+  time, always allow, or never (Settings → Tool permissions). "Never" blocks a
+  tool outright; "always allow" skips the prompt even in Ask mode.
+
 ## 1.17.0 – 21 December 2026
 
 **A prompt library and a plugin directory.**

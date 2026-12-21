@@ -697,6 +697,71 @@ def tool_semantic_search(base, args):
     return "\n\n".join(f"{rel}:{start} (score {sc:.2f})\n{txt[:600]}" for sc, rel, start, txt in scored[:k])
 
 
+def _conv_index_path():
+    return os.path.join(STATE_DIR, "rag", "conversations.json")
+
+
+def conv_index_update():
+    """Build or refresh the embedding index over all conversations; only changed ones are re-embedded."""
+    path = _conv_index_path()
+    idx = {"model": EMBED_MODEL, "convs": {}}
+    try:
+        with open(path, encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict) and loaded.get("model") == EMBED_MODEL:
+            idx = loaded
+    except (OSError, ValueError):
+        pass
+    convs, seen = idx.setdefault("convs", {}), set()
+    for c in _all_conversations():
+        cid = c.get("id")
+        if not cid:
+            continue
+        seen.add(cid)
+        updated = c.get("updated") or 0
+        if convs.get(cid) and convs[cid].get("updated") == updated:
+            continue
+        text = "\n\n".join(m["content"] for m in c.get("messages", [])
+                           if m.get("role") in ("user", "assistant") and (m.get("content") or "").strip() and not m.get("_error"))
+        convs[cid] = {"updated": updated, "title": c.get("title") or "",
+                      "chunks": [{"start": s, "text": t} for s, t in _chunk_text(text)]}
+    for cid in [x for x in convs if x not in seen]:
+        convs.pop(cid)
+    todo = [ch for meta in convs.values() for ch in meta["chunks"] if "vec" not in ch]
+    for i in range(0, len(todo), 64):
+        batch = todo[i:i + 64]
+        for ch, v in zip(batch, _embed([ch["text"] for ch in batch])):
+            ch["vec"] = v
+    try:
+        private_dir(os.path.dirname(path))
+        safe_write(path, json.dumps(idx, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+    return idx
+
+
+def conv_semantic_search(query, k=8):
+    """Find conversations by meaning. One best passage per conversation, ranked by similarity."""
+    query = (query or "").strip()
+    if not query:
+        return []
+    idx = conv_index_update()
+    qv = _embed([query])[0]
+    scored = []
+    for cid, meta in idx.get("convs", {}).items():
+        best = None
+        for ch in meta.get("chunks", []):
+            if "vec" in ch:
+                sc = _cosine(qv, ch["vec"])
+                if best is None or sc > best[0]:
+                    best = (sc, ch["text"])
+        if best:
+            scored.append((best[0], cid, meta.get("title", ""), best[1]))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [{"id": cid, "title": title, "snippet": " ".join(text.split())[:160] + "…", "score": round(sc, 3)}
+            for sc, cid, title, text in scored[:k]]
+
+
 def tool_search_files(base, args):
     pattern = (args.get("pattern") or "").strip()
     if not pattern:
@@ -3108,6 +3173,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, mcp_status())
         if url.path == "/app/conversations":
             query = q.get("search", [""])[0]
+            if query and q.get("semantic", [""])[0]:
+                return self._json(200, {"conversations": conv_semantic_search(query), "semantic": True})
             return self._json(200, {"conversations": conversation_search(query) if query else conversation_list()})
         if url.path.startswith("/app/conversation/"):
             try:
