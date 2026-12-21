@@ -993,6 +993,75 @@ def tool_run_checks(base, args):
     return report
 
 
+def _git_run(base, git_args, sandbox, network=False):
+    if not shutil.which("git"):
+        raise ToolError("git is not installed on this computer.")
+    if not os.path.isdir(os.path.join(base, ".git")):
+        raise ToolError("This folder is not a git repository. Use run_command with 'git init' first if you want one.")
+    argv = ["git", "-C", base] + list(git_args)
+    if sandbox:
+        if not sandbox_allowed():
+            raise ToolError(SANDBOX_BLOCKED)
+        argv = sandbox_argv(base, argv, network)
+    return run_process(argv, base)
+
+
+def _git_ok(res):
+    return res.split("\n", 1)[0].strip() == "Exit code: 0"
+
+
+def _git_text(res):
+    return res.split("\n", 1)[1] if "\n" in res else ""
+
+
+def tool_git(base, args):
+    """Read the git repository in the work folder, and stage or branch: actions status, diff, log, show,
+    branch, add. Making a commit is a separate tool (git_commit)."""
+    sb, net = args.get("_sandbox", True), bool(args.get("_network"))
+    action = str(args.get("action") or "status").strip().lower()
+    if action == "status":
+        return _git_run(base, ["status", "--short", "--branch"], sb, net)
+    if action == "diff":
+        ga = ["diff"] + (["--staged"] if args.get("staged") else [])
+        if args.get("path"):
+            ga += ["--", str(args["path"])]
+        return _git_run(base, ga, sb, net)
+    if action == "log":
+        try:
+            n = max(1, min(int(args.get("count") or 15), 100))
+        except (TypeError, ValueError):
+            n = 15
+        return _git_run(base, ["log", "--oneline", "--decorate", "-n", str(n)], sb, net)
+    if action == "show":
+        return _git_run(base, ["show", "--stat", str(args.get("ref") or "HEAD")], sb, net)
+    if action == "branch":
+        name = str(args.get("name") or "").strip()
+        return _git_run(base, ["checkout", "-b", name] if name else ["branch", "--all"], sb, net)
+    if action == "add":
+        paths = args.get("paths")
+        if isinstance(paths, str):
+            paths = [paths]
+        paths = [str(p) for p in paths] if isinstance(paths, list) and paths else ["-A"]
+        return _git_run(base, ["add"] + paths, sb, net)
+    raise ToolError("Unknown git action. Use: status, diff, log, show, branch, add (or git_commit to commit).")
+
+
+def tool_git_commit(base, args):
+    """Make a git commit in the work folder. Stages everything first unless staged_only is set."""
+    sb, net = args.get("_sandbox", True), bool(args.get("_network"))
+    message = str(args.get("message") or "").strip()
+    if not message:
+        raise ToolError("Give a commit message.")
+    if not args.get("staged_only"):
+        add = _git_run(base, ["add", "-A"], sb, net)
+        if not _git_ok(add):
+            return add
+    chk = _git_run(base, ["config", "--local", "user.name"], sb, net)
+    ident = [] if (_git_ok(chk) and _git_text(chk).strip()) else \
+        ["-c", "user.name=OpenKatzeAI", "-c", "user.email=openkatzeai@localhost"]
+    return _git_run(base, ident + ["commit", "-m", message], sb, net)
+
+
 def run_process(argv, cwd, stdin=None, env=None):
     """Runs a program (a command, a self-made tool, a root command) the same way: in a process group that Stop
     can end, with a time limit, keeping only the start and the end of very long output."""
@@ -1644,13 +1713,15 @@ TOOLS = {
     "edit_file": tool_edit_file,
     "apply_patch": tool_apply_patch,
     "run_checks": tool_run_checks,
+    "git": tool_git,
+    "git_commit": tool_git_commit,
     "run_command": tool_run_command,
     "web_search": tool_web_search,
     "fetch_url": tool_fetch_url,
     "save_memory": tool_save_memory,
 }
 FOLDER_TOOLS = {"list_files", "read_file", "search_files", "find_files", "semantic_search", "write_file",
-                "edit_file", "apply_patch", "run_checks", "run_command"}
+                "edit_file", "apply_patch", "run_checks", "git", "git_commit", "run_command"}
 
 
 # ---------------------------------------------------------------------------
@@ -2105,7 +2176,7 @@ def _normalise_tasks(tasks):
 
 # Actions a background agent must get your approval for while it runs in "ask" mode.
 AGENT_APPROVAL_TOOLS = {"run_command", "run_root_command", "write_file", "edit_file", "apply_patch",
-                        "delete_tool", "delete_model", "download_model"}
+                        "git_commit", "delete_tool", "delete_model", "download_model"}
 
 
 def _needs_approval(name):
@@ -3089,7 +3160,7 @@ def run_tool(name, args, folder=None, mode="ask", command_network=False, searxng
         raise ToolError(f"The experiment '{EXPERIMENTS[EXPERIMENT_TOOLS[name]]}' is switched off.")
     if name == "web_search" and searxng:
         args["_searxng"] = str(searxng)
-    if name in ("run_command", "run_checks"):
+    if name in ("run_command", "run_checks", "git", "git_commit"):
         args["_sandbox"] = sandbox
         args["_network"] = network
     if name == "run_root_command":

@@ -3,6 +3,19 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.22.0 – 21 December 2026
+
+**Git tools.**
+
+- **`git`** tool for the work folder's repository: `status`, `diff` (optional path
+  or staged), `log`, `show`, `branch` (list or create), `add`. Read-only and
+  staging operations, so they don't need confirmation.
+- **`git_commit`** tool: stages everything and commits with your message (it
+  supplies a fallback identity only when the repo has none). It counts as a change,
+  so it asks first in Ask mode and goes through the agent approval queue.
+- Both run in the command sandbox, are available in chat and to agents, and show up
+  under Tool permissions. Local git only — no push/pull (those need credentials).
+
 ## 1.21.0 – 21 December 2026
 
 **Code feedback loop — rood → groen.**

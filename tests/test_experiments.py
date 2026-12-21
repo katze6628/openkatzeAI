@@ -580,6 +580,29 @@ class PromptLibrary(Base):
             s.prompts_add({"title": "", "body": ""})
 
 
+class GitTools(Base):
+    def _git(self, *a):
+        subprocess.run(["git", *a], cwd=self.work, check=True, capture_output=True)
+
+    def test_status_add_commit_log(self):
+        if not __import__("shutil").which("git"):
+            self.skipTest("git not installed")
+        self._git("init", "-q")
+        self._git("config", "user.name", "Tester")
+        self._git("config", "user.email", "t@t")
+        with open(os.path.join(self.work, "a.txt"), "w") as f:
+            f.write("hello\n")
+        st = s.run_tool("git", {"action": "status"}, folder=self.work, mode="free")
+        self.assertIn("a.txt", st)
+        out = s.run_tool("git_commit", {"message": "first commit"}, folder=self.work, mode="free")
+        self.assertTrue(s._git_ok(out), out)
+        log = s.run_tool("git", {"action": "log"}, folder=self.work, mode="free")
+        self.assertIn("first commit", log)
+        # not a repo -> clear error
+        with self.assertRaises(s.ToolError):
+            s.run_tool("git", {"action": "status"}, folder=self.dir, mode="free")
+
+
 class CodeChecks(Base):
     def test_detects_runs_and_reports(self):
         self.assertIsNone(s.code_checks(self.work, sandbox=False)[0])      # no project: nothing to check
