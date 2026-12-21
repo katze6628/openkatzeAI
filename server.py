@@ -3144,6 +3144,12 @@ class Handler(SimpleHTTPRequestHandler):
             result = delete_all_data()
             result["unloaded"] = unload_models()
             return self._json(200, result)
+        if self.path == "/app/search/restart":
+            if not LocalSearch.installed():
+                raise ToolError("The local search engine is not installed.")
+            LocalSearch.stop()
+            LocalSearch.start()
+            return self._json(200, {"ok": True})
         if self.path.startswith("/app/experiments") or self.path.startswith("/app/agents") or self.path.startswith("/app/root") \
                 or self.path.startswith("/app/browser") or self.path.startswith("/app/tools/") \
                 or self.path.startswith("/app/schedules") or self.path.startswith("/app/mcp"):

@@ -3,6 +3,26 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.15.0 – 21 December 2026
+
+**Lots of small things that make it easier to use.**
+
+- **Example prompts** on the welcome screen — click one to start (they adapt to
+  whether a work folder is set).
+- **Download any answer as Markdown** (next to Copy); code blocks already had a
+  copy button.
+- **One-click MCP servers**: quick-add buttons for GitHub, Filesystem, Time and
+  Fetch fill in the command — you only add your token.
+- **Keyboard shortcuts** with a `?` help list: Ctrl/⌘-K new chat, Ctrl/⌘-L or `/`
+  focus the box, Esc stop.
+- **Service health light** in the header: shows if Ollama is answering and the
+  search engine is up, with a one-click restart for search and re-check.
+- **Model button** now also shows the last speed (tokens/s) alongside the
+  graphics-memory fit.
+- **Drop a folder** on the window to jump straight to the folder chooser.
+- **First-start wizard** can also grab the semantic-search and a vision model.
+- **README**: a copy-paste one-line install.
+
 ## 1.14.0 – 21 December 2026
 
 **A fresh, modern look.** A restyle to a clean, futuristic-business design: a

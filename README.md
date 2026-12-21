@@ -88,8 +88,18 @@ about **40 tokens per second** with 16K conversation memory, measured with
 
 ## Installation
 
-Download this project, open a terminal in the project folder and run the
-installer. The easiest way, which also makes updating a single command:
+**Quickest start** — copy this one line into a terminal:
+
+```bash
+git clone https://github.com/katze6628/openkatzeAI && cd openkatzeAI && bash install.sh
+```
+
+Prefer a window? After cloning, run `python3 install-gui.py` for the graphical
+installer instead.
+
+Or step by step. Download this project, open a terminal in the project folder
+and run the installer. The easiest way, which also makes updating a single
+command:
 
 ```bash
 git clone https://github.com/katze6628/openkatzeAI

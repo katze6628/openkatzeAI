@@ -29,8 +29,10 @@
         <button id="webBtn" class="chip"><span>Web</span></button>
     <button id="modeBtn" class="chip"><span>Ask first</span></button>
     <div class="spacer"></div>
+    <button id="healthBtn" class="chip" hidden title="Service status"><span class="dot"></span><span>Status</span></button>
     <span id="status"></span>
     <button id="meter" title="Conversation memory"><span>0%</span></button>
+    <button id="helpBtn" class="chip" title="Keyboard shortcuts (press ?)">?</button>
   </header>
 
   <div id="messages"><div class="column" id="column"></div></div>
@@ -53,6 +55,19 @@
 <div id="toast"></div>
 <div id="popup" class="popup" hidden></div>
 <dialog id="imageDialog"><img alt=""></dialog>
+<dialog id="helpDialog">
+  <div class="dhead"><h2>Keyboard shortcuts</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <table class="shortcuts">
+      <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>New chat</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>L</kbd> &nbsp;or&nbsp; <kbd>/</kbd></td><td>Focus the message box</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Stop the current answer</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>Send &nbsp;·&nbsp; <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Show this list</td></tr>
+    </table>
+    <p class="explain">On a Mac, use <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>.</p>
+  </div>
+</dialog>
 
 <!-- Choose a folder -->
 <dialog id="folderDialog">
@@ -132,6 +147,7 @@
       <div class="bar"><div id="wizBar"></div></div>
       <div class="explain" id="wizText" style="margin-top:4px"></div>
     </div>
+    <p class="explain" style="margin-top:8px">Optional extras (small): <button class="btn small" id="wizEmbed">Semantic search model</button> <button class="btn small" id="wizVision">Vision model</button></p>
     <div class="row2" style="margin-top:14px;justify-content:flex-end">
       <button class="btn" data-close id="wizSkip">Skip for now</button>
       <button class="btn danger" id="wizGo">Download &amp; use</button>

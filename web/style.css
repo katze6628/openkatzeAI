@@ -310,3 +310,18 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
 /* Headings a touch tighter, for a crisp business feel */
 .logo{letter-spacing:-.01em}
 .content h1,.content h2,.content h3{letter-spacing:-.01em}
+
+/* v1.15 — quick-win UI: example prompts, shortcuts help, health light */
+#welcome{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:52vh;text-align:center}
+#welcome img{width:52px;height:52px;opacity:.9;margin-bottom:6px}
+#examples{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:18px;max-width:560px}
+.example{border:1px solid var(--border);background:var(--surface);border-radius:999px;padding:8px 14px;font-size:14px;color:var(--text);transition:border-color .15s,box-shadow .15s,transform .12s}
+.example:hover{border-color:var(--accent);box-shadow:var(--glow)}
+.example:active{transform:translateY(1px)}
+.dot.bad{background:#ff5d5d;box-shadow:0 0 8px #ff5d5d}
+#healthBtn .dot{width:8px;height:8px}
+.shortcuts{border-collapse:collapse;width:100%;font-size:14px}
+.shortcuts td{padding:7px 8px;border-bottom:1px solid var(--border)}
+.shortcuts td:first-child{white-space:nowrap;width:1%}
+kbd{display:inline-block;border:1px solid var(--border);border-bottom-width:2px;border-radius:6px;padding:1px 7px;
+  background:var(--surface2);font:600 12px var(--mono);color:var(--text)}

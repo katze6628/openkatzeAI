@@ -91,6 +91,7 @@ let chatIndex = [];            // summaries of all conversations (from the serve
 let searchResults = null;      // null = not searching
 let busy = false;
 let aborter = null;
+let lastTps = 0;
 let permissionWaiter = null;
 let editing = null;            // index of the message being edited
 let pending = [];              // attachments waiting to be sent
@@ -482,10 +483,11 @@ function drawModelButton(){
   const dot = b.querySelector(".dot");
   const share = gpuShare(name);
   dot.className = "dot" + (loadingModel === name && name ? " loading" : share === null ? "" : share >= 100 ? " on" : " partial");
-  b.title = !name ? "Choose a model" : loadingModel === name ? "Loading onto the graphics card…"
+  const speed = lastTps ? ` · last speed ~${lastTps} tok/s` : "";
+  b.title = (!name ? "Choose a model" : loadingModel === name ? "Loading onto the graphics card…"
     : share === null ? "Not loaded yet: it is loaded with your next message"
     : share >= 100 ? "Loaded and ready, completely on the graphics card"
-    : `Loaded, but only ${share}% fits on the graphics card; the rest runs on the processor (slow)`;
+    : `Loaded, but only ${share}% fits on the graphics card; the rest runs on the processor (slow)`) + speed;
 }
 /* The model's licence, from its file (general.license) or the licence text Ollama gives. free: true = an open
    licence (OSI / Open Definition), false = a licence with use restrictions, null = unknown. */
@@ -744,7 +746,17 @@ function drawMessages(){
   const col = $("#column");
   if(!current || !current.messages.length){
     col.innerHTML = `<div id="welcome"><img src="icon.svg" alt=""><h1>What can I help with?</h1>
-      <p>Everything stays on your own computer.</p></div>`;
+      <p>Everything stays on your own computer.</p><div id="examples"></div></div>`;
+    const ex = settings.folder
+      ? ["Summarise the files in my folder", "Search my folder for where something is handled", "Review this project and suggest improvements"]
+      : ["Explain a tricky topic simply", "Draft a professional email", "Brainstorm ideas for a project"];
+    const box = col.querySelector("#examples");
+    ex.forEach(t => {
+      const b = document.createElement("button");
+      b.className = "example"; b.textContent = t;
+      b.onclick = () => { $("#input").value = t; autosize(); $("#input").focus(); };
+      box.appendChild(b);
+    });
     return;
   }
   col.innerHTML = "";
@@ -823,9 +835,10 @@ function fillMessage(d, m, i){
     if(m._live && !m.content && !(m.tool_calls && m.tool_calls.length) && !(m.thinking && m.thinking.trim())) html += `<span class="cursor"></span>`;
     if(!m._live && m.content){
       const st = m.stats || {};
+      if(st.tps) lastTps = st.tps;
       const meta = [shortName(m.model), st.tps ? st.tps + " tokens/s" : "", st.first ? "first word after " + st.first + " s" : "",
         st.secs ? st.secs + " s" : ""].filter(Boolean).join(" · ");
-      html += `<div class="actions"><button data-a="copy">Copy</button><span class="meta">${esc(meta)}</span></div>`;
+      html += `<div class="actions"><button data-a="copy">Copy</button><button data-a="md" title="Download this answer as a Markdown file">↓ .md</button><span class="meta">${esc(meta)}</span></div>`;
     }
     if(m._error) html += `<div class="error">${esc(m._error)}</div>`;
     d.innerHTML = html;
@@ -836,6 +849,7 @@ function fillMessage(d, m, i){
       const c = document.createElement("span"); c.className = "cursor"; t.appendChild(c);
     }
     const c = d.querySelector('[data-a="copy"]'); if(c) c.onclick = () => copy(m.content, c);
+    const mdb = d.querySelector('[data-a="md"]'); if(mdb) mdb.onclick = () => saveText((current.title || "answer").replace(/[^\w.-]+/g, "-").slice(0, 60) + ".md", m.content || "");
   }
   d.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy(b.closest(".code").querySelector("code").textContent, b));
 }
@@ -890,6 +904,12 @@ function copy(text, button){
   const done = () => { const o = button.textContent; button.textContent = "Copied ✓"; setTimeout(() => button.textContent = o, 1500); };
   if(navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => toast("Copying is not allowed by the browser."));
   else { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); done(); }
+}
+function saveText(name, text){
+  const blob = new Blob([text], {type: "text/markdown;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 function status(t){ $("#status").textContent = t || ""; }
 status.text = () => $("#status").textContent;
@@ -1648,9 +1668,57 @@ document.addEventListener("dragleave", e => { if(!hasFiles(e)) return; if(--drag
 document.addEventListener("drop", e => {
   if(!hasFiles(e)) return;
   e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+  const entries = [...(e.dataTransfer.items || [])].map(it => it.webkitGetAsEntry && it.webkitGetAsEntry());
+  if(entries.some(en => en && en.isDirectory)){
+    // A browser cannot read a folder's real path, so open the folder chooser to confirm it.
+    toast("Choose the folder to confirm where it is on this computer.");
+    $("#folderDialog").showModal(); browse(settings.folder || "");
+    return;
+  }
   addFiles([...e.dataTransfer.files]);
 });
 $("#imageDialog").onclick = () => $("#imageDialog").close();
+
+/* Keyboard shortcuts and the little help list. */
+$("#helpBtn").onclick = () => $("#helpDialog").showModal();
+document.addEventListener("keydown", e => {
+  const el = e.target || {};
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || "") || el.isContentEditable;
+  const mod = e.ctrlKey || e.metaKey;
+  if(mod && (e.key === "k" || e.key === "K")){ e.preventDefault(); newChat(); $("#input").focus(); return; }
+  if(mod && (e.key === "l" || e.key === "L")){ e.preventDefault(); $("#input").focus(); return; }
+  if(e.key === "Escape" && busy){ e.preventDefault(); stop(); return; }
+  if(!typing && !mod && e.key === "/"){ e.preventDefault(); $("#input").focus(); return; }
+  if(!typing && e.key === "?"){ e.preventDefault(); $("#helpDialog").showModal(); }
+});
+
+/* Health lights: is Ollama answering, and is the local search engine up? */
+async function checkHealth(){
+  if(!TOKEN) return;
+  const b = $("#healthBtn"); const dot = b.querySelector(".dot"); const label = b.querySelector("span:last-child");
+  let ollama = true;
+  try{ await api("/api/tags"); }catch{ ollama = false; }
+  let search = "none";
+  try{ search = (await (await api("/app/status")).json()).search; }catch{}
+  const bad = !ollama || search === "starting";
+  const off = search === "none";
+  b.hidden = ollama && off;                     // nothing to show if Ollama is fine and search isn't installed
+  dot.className = "dot " + (!ollama ? "bad" : bad ? "loading" : "on");
+  label.textContent = !ollama ? "Ollama offline" : search === "local" ? "All systems up" : search === "starting" ? "Search starting…" : "Search off";
+  b.title = !ollama ? "Ollama is not answering. Click for options." : "Services — click for options.";
+  b._state = {ollama, search};
+}
+$("#healthBtn") && ($("#healthBtn").onclick = e => {
+  const st = $("#healthBtn")._state || {};
+  const items = [];
+  items.push({html: `<b>Ollama</b><small>${st.ollama ? "answering" : "not answering"}</small>`, onClick: () => { loadModels(); checkHealth(); }});
+  if(st.search === "starting" || st.search === "local" || st.search === "none" && false){
+    items.push({html: "<b>Restart search engine</b><small>SearXNG</small>", onClick: async () => { try{ await api("/app/search/restart", {method: "POST"}); toast("Restarting the search engine…"); }catch(err){ toast(err.message); } setTimeout(checkHealth, 2000); }});
+  }
+  items.push({html: "<b>Re-check now</b>", onClick: () => { loadModels(); checkHealth(); }});
+  showMenu(e.currentTarget, items);
+});
+setInterval(() => { if(TOKEN && !document.hidden) checkHealth(); }, 12000);
 
 /* =========================================================================
    Export
@@ -1812,8 +1880,7 @@ async function openWizard(){
   }catch(e){ $("#wizHw").textContent = "Could not detect the hardware: " + e.message; }
 }
 $("#wizModel").onchange = () => { const o = $("#wizModel").selectedOptions[0]; $("#wizNote").textContent = o ? o.dataset.note : ""; };
-$("#wizGo").onclick = async () => {
-  const name = $("#wizModel").value;
+async function wizPull(name, use){
   if(!name || wizAborter) return;
   if(settings.offline){ toast("Offline mode is on. Switch it off in Settings to download a model."); return; }
   $("#wizGo").disabled = true; wizAborter = new AbortController();
@@ -1828,13 +1895,17 @@ $("#wizGo").onclick = async () => {
         $("#wizText").textContent = `Downloading ${shortName(name)}… ${gb(d.completed)} of ${gb(d.total)} (${pct.toFixed(0)}%)`;
       } else if(d.status){ $("#wizText").textContent = pullStatus(d.status); }
     }
-    await loadModels(); selectModel(name);
-    $("#wizBar").style.width = "100%"; $("#wizText").textContent = `Done! ${shortName(name)} is ready.`;
-    setTimeout(() => $("#wizardDialog").close(), 900);
+    await loadModels();
+    $("#wizBar").style.width = "100%";
+    if(use){ selectModel(name); $("#wizText").textContent = `Done! ${shortName(name)} is ready.`; setTimeout(() => $("#wizardDialog").close(), 900); }
+    else { $("#wizText").textContent = `Done! ${shortName(name)} is installed.`; }
   }catch(e){
     $("#wizText").textContent = e.name === "AbortError" ? "Download cancelled." : "Failed: " + e.message + (/(dial|lookup|connect|network)/i.test(e.message) ? " (is there internet?)" : "");
   }finally{ $("#wizGo").disabled = false; wizAborter = null; }
-};
+}
+$("#wizGo").onclick = () => wizPull($("#wizModel").value, true);
+$("#wizEmbed") && ($("#wizEmbed").onclick = () => wizPull("nomic-embed-text", false));
+$("#wizVision") && ($("#wizVision").onclick = () => wizPull("moondream", false));
 $("#wizSkip").onclick = () => { if(wizAborter) wizAborter.abort(); };
 $("#optLang").onchange = e => { settings.lang = e.target.value; saveSettings(); };
 $("#optCmdNet").onchange = e => { settings.commandNetwork = e.target.checked; saveSettings(); };
@@ -2043,7 +2114,23 @@ function drawExperiments(){
         + `<input class="agentans" id="mcpArgs" placeholder="arguments (space-separated)" style="flex:1;min-width:160px">`
         + `<button class="btn" id="mcpAdd">Add &amp; connect</button>`
         + `<button class="btn" id="mcpReconnect">Reconnect all</button></div>`
+        + `<div style="margin-top:6px"><span class="explain">Quick add: </span>`
+        + `<button class="btn small" data-mcpex="github">GitHub</button> `
+        + `<button class="btn small" data-mcpex="files">Filesystem</button> `
+        + `<button class="btn small" data-mcpex="time">Time</button> `
+        + `<button class="btn small" data-mcpex="fetch">Fetch web page</button></div>`
         + `<span class="explain">Tokens or keys go in the command's environment (set them where you start OpenKatzeAI). MCP adds tools only; your AI model stays local.</span>`;
+      const MCP_EX = {
+        github: {name: "github", cmd: "npx", args: "-y @modelcontextprotocol/server-github", hint: "Set GITHUB_PERSONAL_ACCESS_TOKEN in the environment where you start OpenKatzeAI, then click Add & connect."},
+        files: {name: "files", cmd: "npx", args: "-y @modelcontextprotocol/server-filesystem " + (settings.folder || "/path/to/folder"), hint: settings.folder ? "" : "Replace /path/to/folder with a real folder, then Add & connect."},
+        time: {name: "time", cmd: "uvx", args: "mcp-server-time", hint: ""},
+        fetch: {name: "fetch", cmd: "uvx", args: "mcp-server-fetch", hint: ""},
+      };
+      extra.querySelectorAll("[data-mcpex]").forEach(b => b.onclick = () => {
+        const x = MCP_EX[b.dataset.mcpex];
+        $("#mcpName").value = x.name; $("#mcpCmd").value = x.cmd; $("#mcpArgs").value = x.args;
+        if(x.hint) toast(x.hint, 9000);
+      });
       extra.querySelectorAll("[data-mcpdel]").forEach(b => b.onclick = async () => {
         await api("/app/mcp", {method: "POST", body: JSON.stringify({action: "remove", name: b.dataset.mcpdel})}).catch(e => toast(e.message));
         loadExperiments();
@@ -2423,6 +2510,7 @@ document.addEventListener("keydown", e => {
   await refreshLoaded();
   showWhatIsNew();
   loadExperiments();
+  checkHealth();
   if(!models.length && !status.text().startsWith("Error:")) openWizard();
   else warmUp();     // so the first answer does not have to wait for loading
   $("#input").focus();
