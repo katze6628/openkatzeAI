@@ -25,6 +25,7 @@ limit what you yourself can do):
 Linux only. Uses only the Python standard library.
 """
 import base64
+import difflib
 import fnmatch
 import glob
 import grp
@@ -472,6 +473,64 @@ def tool_read_file(base, args):
     return part if part else "(empty file)"
 
 
+def _history_dir():
+    return os.path.join(STATE_DIR, "history")
+
+
+def _change_key(base, path):
+    return hashlib.sha1((os.path.abspath(base or "") + "\x00" + str(path)).encode()).hexdigest()[:16]
+
+
+def _unified_diff(path, before, after, limit=120):
+    """A compact unified diff, so the UI (and the model) can see exactly what a change did."""
+    lines = list(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(),
+                                      fromfile=path, tofile=path, lineterm="", n=2))
+    if not lines:
+        return ""
+    body = "\n".join(lines[:limit])
+    if len(lines) > limit:
+        body += f"\n… ({len(lines) - limit} more diff lines)"
+    return "\n\n```diff\n" + body + "\n```"
+
+
+def _record_change(base, path, before, after, existed):
+    """Keep one backup of the previous content per file so the last change can be undone."""
+    try:
+        private_dir(_history_dir())
+        rec = {"base": os.path.abspath(base or ""), "path": str(path), "before": before,
+               "existed": bool(existed), "ts": time.time()}
+        safe_write(os.path.join(_history_dir(), _change_key(base, path) + ".json"),
+                   json.dumps(rec, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+    return _unified_diff(path, before if existed else "", after)
+
+
+def undo_change(base, path):
+    """Restore a file to the version kept before the most recent write/edit/patch in this folder."""
+    fp = os.path.join(_history_dir(), _change_key(base, path) + ".json")
+    try:
+        with open(fp, encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        raise ToolError("No earlier version of this file was saved, so there is nothing to undo.")
+    target = inside(base, path)
+    if rec.get("existed"):
+        safe_write(target, rec.get("before") or "")
+        msg = f"Reverted {path} to the version before the last change."
+    else:
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+        msg = f"Removed {path} (it had just been created)."
+    try:
+        os.remove(fp)
+    except OSError:
+        pass
+    return msg
+
+
 def tool_write_file(base, args):
     path = args.get("path")
     if not path:
@@ -483,15 +542,20 @@ def tool_write_file(base, args):
     if not isinstance(content, str):
         content = json.dumps(content, ensure_ascii=False, indent=2)
     existed = os.path.exists(target)
+    before = ""
+    if existed:
+        with open(target, encoding="utf-8", errors="replace") as f:
+            before = f.read()
     os.makedirs(os.path.dirname(target), exist_ok=True)
     if args.get("append") is True and existed:
         # Long files are written in parts: the first with write_file, the rest with append.
-        with open(target, encoding="utf-8", errors="replace") as f:
-            before = f.read()
-        safe_write(target, before + content)
-        return f"Added {len(content)} characters to {path} (now {len(before) + len(content)} characters)"
+        after = before + content
+        safe_write(target, after)
+        return (f"Added {len(content)} characters to {path} (now {len(after)} characters)"
+                + _record_change(base, path, before, after, True))
     safe_write(target, content)
-    return f"{'Overwritten' if existed else 'Created'}: {path} ({len(content)} characters)"
+    return (f"{'Overwritten' if existed else 'Created'}: {path} ({len(content)} characters)"
+            + _record_change(base, path, before, content, existed))
 
 
 def tool_edit_file(base, args):
@@ -519,8 +583,10 @@ def tool_edit_file(base, args):
         raise ToolError(f"old_text occurs {count} times. Include a few surrounding lines so it is "
                         "unique, or set replace_all to true to replace every occurrence.")
     line = text[:text.index(old)].count("\n") + 1
-    safe_write(target, text.replace(old, new) if replace_all else text.replace(old, new, 1))
-    return f"Edited: {path} ({count if replace_all else 1} replacement(s), starting at line {line})."
+    after = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    safe_write(target, after)
+    return (f"Edited: {path} ({count if replace_all else 1} replacement(s), starting at line {line})."
+            + _record_change(base, path, text, after, True))
 
 
 def tool_apply_patch(base, args):
@@ -538,6 +604,7 @@ def tool_apply_patch(base, args):
         raise ToolError(f"File not found: {path}. Use write_file to create a new file.")
     with open(target, encoding="utf-8", errors="replace", newline="") as f:
         text = f.read()
+    original = text
     crlf = "\r\n" in text
     for i, e in enumerate(edits, 1):
         if not isinstance(e, dict):
@@ -554,7 +621,8 @@ def tool_apply_patch(base, args):
             raise ToolError(f"Edit {i}: old_text occurs {count} times; include surrounding lines so it is unique.")
         text = text.replace(old, new, 1)
     safe_write(target, text)
-    return f"Patched: {path} ({len(edits)} edits applied)."
+    return (f"Patched: {path} ({len(edits)} edits applied)."
+            + _record_change(base, path, original, text, True))
 
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".cache", ".mypy_cache",
@@ -3760,6 +3828,14 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"prompts": prompts_add(req if isinstance(req, dict) else {})})
         if self.path.startswith("/app/prompts/") and self.path.endswith("/delete"):
             return self._json(200, {"prompts": prompts_remove(self.path.split("/")[3])})
+        if self.path == "/app/undo":
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict) or not req.get("path"):
+                raise ToolError("Give the folder and path of the file to undo.")
+            return self._json(200, {"result": undo_change(req.get("folder") or "", req.get("path"))})
         if self.path == "/app/docs":
             try:
                 req = json.loads(self._body() or b"{}")

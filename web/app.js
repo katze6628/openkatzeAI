@@ -957,6 +957,15 @@ function messageElement(m, i){
   fillMessage(d, m, i);
   return d;
 }
+const EDIT_TOOLS = new Set(["write_file", "edit_file", "apply_patch"]);
+function renderDiff(text){
+  return String(text).split("\n").map(ln => {
+    const c = ln[0];
+    const cls = c === "+" && !ln.startsWith("+++") ? "add" : c === "-" && !ln.startsWith("---") ? "del"
+      : ln.startsWith("@@") ? "hunk" : (ln.startsWith("+++") || ln.startsWith("---")) ? "file" : "";
+    return `<span class="dl ${cls}">${esc(ln) || "&nbsp;"}</span>`;
+  }).join("");
+}
 function toolLabel(name, a){
   a = a || {};
   const L = {
@@ -1008,7 +1017,24 @@ function fillMessage(d, m, i){
   } else if(m.role === "tool"){
     d.className = "msg";
     const label = toolLabel(m.tool_name, m._args);
-    d.innerHTML = `<details class="step"><summary><span class="t">${esc(label)}</span><span class="s">${m._denied ? "denied" : m._cut ? "cut off, trying again in parts" : "result"} ▾</span></summary><pre>${esc(m.content)}</pre></details>`;
+    const content = String(m.content || "");
+    const fileChange = EDIT_TOOLS.has(m.tool_name) && m._args && m._args.path && !m._denied && !content.startsWith("Error") && !m._undone;
+    const dm = content.match(/```diff\n([\s\S]*?)\n```/);
+    const head = dm ? content.slice(0, dm.index).trim() : content;
+    const diffHtml = dm ? `<div class="diff">${renderDiff(dm[1])}</div>` : "";
+    const undoBtn = fileChange ? `<button class="btn small" data-undo="${esc(m._args.path)}" title="Restore ${esc(m._args.path)} to the version before this change">↩ Undo</button>` : "";
+    const undone = m._undone ? `<span class="s" style="color:var(--muted)">↩ undone</span>` : "";
+    d.innerHTML = `<details class="step"${dm ? " open" : ""}><summary><span class="t">${esc(label)}</span><span class="s">${m._denied ? "denied" : m._cut ? "cut off, trying again in parts" : "result"} ▾</span></summary>`
+      + `<pre>${esc(head)}</pre>${diffHtml}${(undoBtn || undone) ? `<div class="step-actions">${undoBtn}${undone}</div>` : ""}</details>`;
+    const ub = d.querySelector("[data-undo]");
+    if(ub) ub.onclick = async () => {
+      ub.disabled = true;
+      try{
+        const r = await (await api("/app/undo", {method: "POST", body: JSON.stringify({folder: m._folder || current.folder || "", path: m._args.path})})).json();
+        if(r.error) throw new Error(r.error);
+        m._undone = true; save(); update(i); toast(r.result || "Undone.");
+      }catch(e){ ub.disabled = false; toast("Undo failed: " + e.message); }
+    };
   } else if(m.role === "assistant"){
     d.className = "msg ai";
     let html = "";
@@ -1287,10 +1313,14 @@ function recoverCut(err, m, i, model){
 /* Sources: the web pages behind an answer, shown under it like cloud assistants do. Pages the model read,
    and search results it links to; if it links to none, the first search results it got. */
 function sourcesOfTurn(answer){
-  const out = [], seen = new Set();
+  const out = [], seen = new Set(), docSeen = new Set(), docs_ = [];
   const add = (url, title) => {
     if(!/^https?:\/\//i.test(url) || seen.has(url.replace(/\/$/, ""))) return;
     seen.add(url.replace(/\/$/, "")); out.push({url, title: (title || "").slice(0, 120)});
+  };
+  const addDoc = (source, file) => {
+    const key = source + "\u0000" + file; if(docSeen.has(key)) return;
+    docSeen.add(key); docs_.push({doc: true, source, file});
   };
   const u = lastUserIndex(), found = [];
   for(const t of current.messages.slice(u + 1)){
@@ -1298,17 +1328,24 @@ function sourcesOfTurn(answer){
     if(t.tool_name === "fetch_url" && t._args && t._args.url) add(String(t._args.url), "");
     if(t.tool_name === "web_search")
       for(const r of String(t.content).matchAll(/^\d+\. (.+)\n\s+(https?:\/\/\S+)/gm)) found.push({title: r[1], url: r[2]});
+    // Local knowledge base and work-folder passages the model looked at: provenance for its answer.
+    if(t.tool_name === "search_docs")
+      for(const r of String(t.content).matchAll(/^\[(.+?) · (.+?) · score [\d.]+\]/gm)) addDoc(r[1], r[2]);
+    if(t.tool_name === "semantic_search")
+      for(const r of String(t.content).matchAll(/^(.+?):(\d+) \(score [\d.]+\)/gm)) addDoc("work folder", r[1] + ":" + r[2]);
   }
   const text = answer || "";
   for(const r of found) if(text.includes(r.url) || text.includes(r.url.replace(/\/$/, ""))) add(r.url, r.title);
   if(!out.length) for(const r of found.slice(0, 5)) add(r.url, r.title);
-  return out.slice(0, 8);
+  return [...out.slice(0, 8), ...docs_.slice(0, 6)];
 }
 function sourcesHtml(list){
   if(!list || !list.length) return "";
-  return `<div class="sources"><span class="label">Sources</span>` + list.map((x, n) => {
+  let n = 0;
+  return `<div class="sources"><span class="label">Sources</span>` + list.map(x => {
+    if(x.doc) return `<span class="src-doc" title="${esc(x.source + " · " + x.file)}"><span class="n">${++n}</span>📄 ${esc(x.source)}${x.file ? " · " + esc(x.file) : ""}</span>`;
     let host = ""; try{ host = new URL(x.url).hostname.replace(/^www\./, ""); }catch{ return ""; }
-    return `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(x.url)}"><span class="n">${n + 1}</span>${esc(host)}${x.title ? " · " + esc(x.title) : ""}</a>`;
+    return `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(x.url)}"><span class="n">${++n}</span>${esc(host)}${x.title ? " · " + esc(x.title) : ""}</a>`;
   }).join("") + `</div>`;
 }
 function policyKey(name){ return String(name).startsWith("my_") ? "run_command" : name; }
@@ -1578,7 +1615,7 @@ async function answer(model){
       for(const call of m.tool_calls){
         const name = call.function && call.function.name;
         const args = argsOf(call);
-        const t = {role: "tool", tool_name: name, content: "", _args: args};
+        const t = {role: "tool", tool_name: name, content: "", _args: args, _folder: settings.folder};
         if((settings.toolPolicy || {})[policyKey(name)] === "never"){
           t.content = "This tool is turned off in your settings; do not use it, choose another approach.";
           t._denied = true;
@@ -1840,14 +1877,23 @@ function shrink(file){
     img.src = u;
   });
 }
+async function firstVisionModel(){
+  for(const m of models){ await getInfo(m.name); if(can(m.name, "vision")) return m.name; }
+  return "";
+}
 async function addFiles(files){
-  const model = settings.model;
+  let model = settings.model;
   await getInfo(model);
   for(const f of files){
     const name = f.name || "image.png";
     try{
       if(IMAGE.test(f.type)){
-        if(!can(model, "vision")){ toast(`${name}: this model cannot look at images. Choose a model that supports images.`); continue; }
+        if(!can(model, "vision")){
+          const vm = await firstVisionModel();
+          if(!vm){ toast(`${name}: no installed model can look at images. Download a vision model (its capabilities list “images”) first.`); continue; }
+          if(!confirm(`The current model can't see images. Switch to ${shortName(vm)} (supports images) and attach “${name}”?`)) continue;
+          await selectModel(vm); model = settings.model;
+        }
         pending.push({name, kind: "image", url: await shrink(f)});
       } else if(/\.(pdf|docx|odt)$/i.test(name)){
         // Documents are converted to text by the server (on this computer).

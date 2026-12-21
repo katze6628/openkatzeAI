@@ -3,6 +3,25 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.26.0 – 21 December 2026
+
+**Citations, diff review, and smoother image attachments.**
+
+- **Sources under answers now include the knowledge base.** When the model used
+  `search_docs` or `semantic_search`, the answer's Sources row lists the exact
+  documents and work-folder passages it consulted (📄 source · file), alongside
+  any web sources — so you can see where an answer came from, local or online.
+- **Diff review for every file change.** `write_file`, `edit_file` and
+  `apply_patch` now return a unified diff, shown inline under the step with
+  additions and removals coloured. Each change gets an **↩ Undo** button that
+  restores the file to the version from just before the change (or removes it if
+  it was newly created) — one backup per file, kept locally.
+- **Image attachments pick the right model.** Attaching an image (via +, paste or
+  drag) while a text-only model is selected now offers to switch to an installed
+  vision model instead of just refusing, and says what to do if none is
+  installed. (Chat vision itself — attach an image and ask about it — was already
+  supported for vision-capable models.)
+
 ## 1.25.0 – 21 December 2026
 
 **Documentation knowledge base.**

@@ -700,6 +700,41 @@ class KnowledgeBase(Base):
         self.assertTrue(any("python" in b["id"] for b in st["builtins"]))
 
 
+class DiffAndUndo(Base):
+    """File-changing tools return a unified diff, and the last change to each file can be undone."""
+    def test_edit_returns_diff_and_can_undo(self):
+        p = os.path.join(self.work, "a.txt")
+        with open(p, "w") as f:
+            f.write("one\ntwo\nthree\n")
+        out = s.run_tool("edit_file", {"path": "a.txt", "old_text": "two", "new_text": "TWO"}, folder=self.work, mode="free")
+        self.assertIn("```diff", out)
+        self.assertIn("-two", out)
+        self.assertIn("+TWO", out)
+        self.assertEqual(open(p).read(), "one\nTWO\nthree\n")
+        self.assertIn("Reverted", s.undo_change(self.work, "a.txt"))
+        self.assertEqual(open(p).read(), "one\ntwo\nthree\n")
+
+    def test_undo_of_new_file_removes_it(self):
+        out = s.run_tool("write_file", {"path": "new.txt", "content": "hello\nworld\n"}, folder=self.work, mode="free")
+        self.assertIn("```diff", out)
+        self.assertTrue(os.path.exists(os.path.join(self.work, "new.txt")))
+        self.assertIn("Removed", s.undo_change(self.work, "new.txt"))
+        self.assertFalse(os.path.exists(os.path.join(self.work, "new.txt")))
+
+    def test_patch_diff_and_undo_endpoint(self):
+        p = os.path.join(self.work, "b.txt")
+        with open(p, "w") as f:
+            f.write("alpha\nbeta\ngamma\n")
+        s.run_tool("apply_patch", {"path": "b.txt", "edits": [{"old_text": "alpha", "new_text": "A"}, {"old_text": "gamma", "new_text": "G"}]}, folder=self.work, mode="free")
+        self.assertEqual(open(p).read(), "A\nbeta\nG\n")
+        s.undo_change(self.work, "b.txt")
+        self.assertEqual(open(p).read(), "alpha\nbeta\ngamma\n")
+
+    def test_undo_without_backup_errors(self):
+        with self.assertRaises(s.ToolError):
+            s.undo_change(self.work, "never.txt")
+
+
 class McpClient(Base):
     """External tool servers (MCP): connect to a local server over stdio and use its tools."""
     def setUp(self):
