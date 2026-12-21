@@ -3,6 +3,7 @@
 Uses the fake Ollama, a fake sudo (so no real password or root is involved) and, for the browser, a real
 Chromium/Chrome when one is installed (headless). Nothing on this computer is changed.
 """
+import base64
 import http.server
 import json
 import os
@@ -405,6 +406,16 @@ class BackgroundAgents(Base):
         self.assertFalse(os.path.exists(os.path.join(self.work, "new.txt")))
         with open(os.path.join(self.work, "keep.txt")) as f:
             self.assertEqual(f.read(), "original\n")
+
+    def test_agent_can_view_image(self):
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        with open(os.path.join(self.work, "pic.png"), "wb") as f:
+            f.write(png)
+        job = self.start("agent sees: look at pic.png")
+        self.wait(job)
+        self.assertEqual(job["status"], "done", job)
+        c = s.conversation_read(job["id"])
+        self.assertTrue(any(m.get("_image") for m in c["messages"]), "the image should be added to the conversation")
 
     def test_semantic_search(self):
         with open(os.path.join(self.work, "fruit.md"), "w") as f:

@@ -166,6 +166,11 @@ class H(BaseHTTPRequestHandler):
                             'Let me do that.\n```json\n{"name": "write_file", "arguments": {"path": "text.txt", '
                             '"content": "from text\\n"}}\n```'}, "done": True})
                     return self._send(200, {"message": {"role": "assistant", "content": "Done.\nGOAL COMPLETE"}, "done": True})
+                if "agent sees" in first_user:           # a vision agent looking at an image file
+                    if not [m for m in msgs if m["role"] == "tool"]:
+                        return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                            "name": "view_image", "arguments": {"path": "pic.png"}}}]}, "done": True})
+                    return self._send(200, {"message": {"role": "assistant", "content": "I can see it.\nGOAL COMPLETE"}, "done": True})
                 if "okai-check.txt" in first_user:
                     if msgs[-1]["role"] == "tool":
                         return self._send(200, {"message": {"role": "assistant", "content": "The file is created."}, "done": True})

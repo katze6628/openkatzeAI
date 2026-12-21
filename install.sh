@@ -117,6 +117,13 @@ echo "      Downloading it; this can take a while. You may stop and run the scri
 echo "      (A different model can be picked later in OpenKatzeAI, or set OPENKATZEAI_MODEL to override.)"
 ollama pull "$MODEL"
 
+# Embedding model for semantic search (small). Skip with: OPENKATZEAI_NO_EMBED=1
+if [ -z "$OPENKATZEAI_NO_EMBED" ]; then
+  EMBED_MODEL="${OPENKATZEAI_EMBED_MODEL:-nomic-embed-text}"
+  echo "      Downloading the embedding model for semantic search: $EMBED_MODEL"
+  ollama pull "$EMBED_MODEL" || echo "      (Could not download $EMBED_MODEL now; semantic search will ask for it later.)"
+fi
+
 # 6. Shortcut in the applications menu and on the desktop
 echo "[6/7] Creating a shortcut..."
 chmod +x "$DIR/start.sh" "$DIR/server.py"

@@ -103,6 +103,14 @@ cd openkatzeAI
 bash install.sh
 ```
 
+Prefer a window over the terminal? Run the **graphical installer** instead — it
+shows your hardware and the recommended model, streams the log, and pops a
+password box when it needs administrator rights:
+
+```bash
+python3 install-gui.py
+```
+
 The installer will:
 
 1. install a few basic tools if they are missing (`curl`, `zstd`, `pciutils`);
@@ -112,8 +120,9 @@ The installer will:
    for your card;
 4. set up Ollama so it only listens on your own computer, uses video memory
    efficiently and keeps one model loaded at a time;
-5. download the default model (16.6 GB; you can stop and run the installer
-   again to continue where it was);
+5. choose and download a model that fits your computer's memory (you can stop
+   and run the installer again to continue where it was), plus a small
+   embedding model for semantic search;
 6. add an **OpenKatzeAI** shortcut to your applications menu and desktop;
 7. install your own private search engine (SearXNG) for reliable web search.
    Skip this step with `OPENKATZEAI_NO_SEARCH=1 bash install.sh`.

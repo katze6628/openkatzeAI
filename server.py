@@ -24,6 +24,7 @@ limit what you yourself can do):
 
 Linux only. Uses only the Python standard library.
 """
+import base64
 import fnmatch
 import glob
 import grp
@@ -1864,7 +1865,11 @@ AGENT_EXTRA_TOOLS = [
      "parameters": {"type": "object", "properties": {"tasks": {"type": "array", "description": "The subtasks, each "
       "an object {text, done}", "items": {"type": "object", "properties": {"text": {"type": "string"},
       "done": {"type": "boolean"}}, "required": ["text"]}}}, "required": ["tasks"]}}},
+    {"type": "function", "function": {"name": "view_image", "description": "Look at an image file in the work "
+     "folder (png, jpg, gif, webp). Only useful if your model can see images; the picture appears in the next "
+     "message.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
 ]
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 AGENT_PERSIST_KEYS = ("id", "goal", "model", "helper_model", "status", "started", "deadline", "steps", "note",
                       "folder", "mode", "commandNetwork", "searxng", "num_ctx", "think", "system", "tools",
                       "plan", "summary", "tokens_in", "tokens_out", "parent", "children", "tasks", "changes")
@@ -2234,6 +2239,34 @@ def agent_spawn_child(parent, args):
             "Use check_agent with this id to see how it is doing.")
 
 
+def agent_view_image(job, args, msgs, conv):
+    """A tool: let a vision-capable agent look at an image file. The picture is added to the conversation
+    as the next message, where the model can see it."""
+    rel = str(args.get("path") or "").strip()
+    if not rel:
+        return "Error: give the image path."
+    if os.path.splitext(rel)[1].lower() not in IMAGE_EXT:
+        return "Error: not an image file (use png, jpg, gif, webp)."
+    if "vision" not in _model_caps(job["model"]):
+        return "Error: the current model cannot see images. Switch to a model marked 'vision'."
+    try:
+        full = inside(workdir(job["folder"]), rel)
+    except ToolError as e:
+        return f"Error: {e}"
+    if not os.path.isfile(full):
+        return f"Error: file not found: {rel}"
+    if os.path.getsize(full) > 8 * 1024 * 1024:
+        return "Error: the image is larger than 8 MB."
+    try:
+        with open(full, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode()
+    except OSError as e:
+        return f"Error: {e}"
+    msgs.append({"role": "user", "content": f"(image: {rel})", "images": [b64]})
+    conv["messages"].append({"role": "user", "content": f"(image loaded: {rel})", "_image": True})
+    return f"Loaded {rel}; look at the next message to see it."
+
+
 def agent_check_child(parent, args):
     """A tool: the agent checks a sub-agent it started."""
     cid = str(args.get("id") or "")
@@ -2519,6 +2552,8 @@ def agent_loop(job, resume=False):
                 job["tasks"] = _normalise_tasks(args.get("tasks"))
                 done = sum(1 for t in job["tasks"] if t.get("done"))
                 result = f"Plan updated: {done}/{len(job['tasks'])} subtasks done."
+            elif name == "view_image":                   # let a vision model look at an image in the folder
+                result = agent_view_image(job, args, msgs, conv)
             elif job["mode"] == "ask" and _needs_approval(name):
                 # Approval queue: in "ask" mode a risky action waits for your yes/no from the UI.
                 job.update(status="waiting", pending={"name": name, "args": args},

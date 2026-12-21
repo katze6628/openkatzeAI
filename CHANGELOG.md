@@ -3,6 +3,20 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.12.0 – 21 December 2026
+
+**A graphical installer, vision for agents, and the embedding model out of the box.**
+
+- **Graphical installer** (`python3 install-gui.py`): shows your hardware and the
+  recommended model, runs the normal `install.sh` while streaming the log, and
+  pops a graphical password box when sudo is needed — no terminal required. The
+  terminal `./install.sh` stays the reliable fallback.
+- **The installer now also pulls the embedding model** (`nomic-embed-text`) so
+  semantic search works right away (skip with `OPENKATZEAI_NO_EMBED=1`).
+- **Agents can look at images.** A vision-capable agent can call `view_image` to
+  load a picture from the work folder into the conversation and see it. (The chat
+  already lets you attach images to vision models.)
+
 ## 1.11.0 – 21 December 2026
 
 **Semantic search (RAG) over your folder.**
