@@ -121,6 +121,31 @@ class H(BaseHTTPRequestHandler):
             if not b.get("stream", True):
                 # ./start.sh --check --full: a few real tasks, without streaming
                 first_user = next((m["content"] for m in msgs if m["role"] == "user"), "")
+                last_user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+                if "numbered plan" in last_user:         # a background agent planning its subtasks
+                    return self._send(200, {"message": {"role": "assistant",
+                        "content": "1. First subtask\n2. Second subtask"}, "done": True})
+                if "Summarise the steps" in last_user:   # folding older steps into a running summary
+                    return self._send(200, {"message": {"role": "assistant",
+                        "content": "Progress so far: did some work."}, "done": True})
+                if "fully and correctly achieved" in last_user:   # the reviewer checking the agent's claim
+                    verdict = "NO: it is not finished." if "rejectme" in last_user.lower() else "YES. The goal is met."
+                    return self._send(200, {"message": {"role": "assistant", "content": verdict}, "done": True})
+                if "agent asks" in first_user:           # human-in-the-loop: ask, then act on the answer
+                    n = len([m for m in msgs if m["role"] == "tool"])
+                    if n == 0:
+                        return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                            "name": "ask_user", "arguments": {"question": "Shall I proceed?"}}}]}, "done": True})
+                    if n == 1:
+                        return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                            "name": "write_file", "arguments": {"path": "asked.txt", "content": "after the answer\n"}}}]}, "done": True})
+                    return self._send(200, {"message": {"role": "assistant", "content": "Done.\nGOAL COMPLETE"}, "done": True})
+                if "agent text tools" in first_user:     # a tool call written as plain text, not in tool_calls
+                    if not [m for m in msgs if m["role"] == "tool"]:
+                        return self._send(200, {"message": {"role": "assistant", "content":
+                            'Let me do that.\n```json\n{"name": "write_file", "arguments": {"path": "text.txt", '
+                            '"content": "from text\\n"}}\n```'}, "done": True})
+                    return self._send(200, {"message": {"role": "assistant", "content": "Done.\nGOAL COMPLETE"}, "done": True})
                 if "okai-check.txt" in first_user:
                     if msgs[-1]["role"] == "tool":
                         return self._send(200, {"message": {"role": "assistant", "content": "The file is created."}, "done": True})
@@ -133,8 +158,27 @@ class H(BaseHTTPRequestHandler):
                     tools_done = [m for m in msgs if m["role"] == "tool"]
                     if not tools_done:
                         return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
-                            "name": "write_file", "arguments": {"path": "agent.txt", "content": "made by the agent\n"}}}]}, "done": True})
-                    return self._send(200, {"message": {"role": "assistant", "content": "Done: agent.txt is written."}, "done": True})
+                            "name": "write_file", "arguments": {"path": "agent.txt", "content": "made by the agent\n"}}}]},
+                            "done": True, "prompt_eval_count": 10, "eval_count": 20})
+                    return self._send(200, {"message": {"role": "assistant",
+                        "content": "Done: agent.txt is written.\nGOAL COMPLETE"},
+                        "done": True, "prompt_eval_count": 10, "eval_count": 20})
+                if "agent persist" in first_user:        # stops early once, then carries on after the nudge
+                    tools_done = [m for m in msgs if m["role"] == "tool"]
+                    if tools_done:                       # the tool ran: now it is genuinely finished
+                        return self._send(200, {"message": {"role": "assistant",
+                            "content": "All finished.\nGOAL COMPLETE"}, "done": True})
+                    nudged = any(m.get("role") == "user" and "without calling a tool" in (m.get("content") or "")
+                                 for m in msgs)
+                    if not nudged:                       # first turn: stop early without a tool or the done-mark
+                        return self._send(200, {"message": {"role": "assistant",
+                            "content": "I think there is nothing left to do."}, "done": True})
+                    return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                        "name": "write_file", "arguments": {"path": "persist.txt", "content": "kept going\n"}}}]}, "done": True})
+                if "agent keeps erroring" in first_user:  # a different failing action each step, same error text
+                    n = len([m for m in msgs if m["role"] == "tool"])
+                    return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                        "name": "my_try%d" % n, "arguments": {"x": n}}}]}, "done": True})
                 if "agent loop" in first_user:          # never finishes: keeps listing files
                     time.sleep(0.2)
                     return self._send(200, {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {

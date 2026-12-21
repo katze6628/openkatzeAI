@@ -24,9 +24,11 @@ limit what you yourself can do):
 
 Linux only. Uses only the Python standard library.
 """
+import fnmatch
 import glob
 import grp
 import gzip
+import hashlib
 import http.client
 import io
 import ipaddress
@@ -492,8 +494,67 @@ def tool_edit_file(base, args):
     return f"Edited: {path} ({count if replace_all else 1} replacement(s), starting at line {line})."
 
 
+def tool_apply_patch(base, args):
+    """Apply several edits to one file in one call: edits is a list of {old_text, new_text}. All or nothing:
+    if any old_text is missing or ambiguous, the file is left untouched. This is the safe way to make a
+    multi-part change ("patch") without rewriting the whole file."""
+    path = args.get("path")
+    if not path:
+        raise ToolError("No file name given.")
+    edits = args.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise ToolError("Give a non-empty list of edits, each with old_text and new_text.")
+    target = inside(base, path)
+    if not os.path.isfile(target):
+        raise ToolError(f"File not found: {path}. Use write_file to create a new file.")
+    with open(target, encoding="utf-8", errors="replace", newline="") as f:
+        text = f.read()
+    crlf = "\r\n" in text
+    for i, e in enumerate(edits, 1):
+        if not isinstance(e, dict):
+            raise ToolError(f"Edit {i} is not an object with old_text and new_text.")
+        old, new = e.get("old_text") or "", e.get("new_text") or ""
+        if not old:
+            raise ToolError(f"Edit {i} has an empty old_text.")
+        if crlf and "\r\n" not in old:
+            old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+        count = text.count(old)
+        if count == 0:
+            raise ToolError(f"Edit {i}: old_text was not found. Read the file again and copy it exactly.")
+        if count > 1:
+            raise ToolError(f"Edit {i}: old_text occurs {count} times; include surrounding lines so it is unique.")
+        text = text.replace(old, new, 1)
+    safe_write(target, text)
+    return f"Patched: {path} ({len(edits)} edits applied)."
+
+
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".cache", ".mypy_cache",
              ".pytest_cache", "dist", "build", ".next", ".idea", ".vscode"}
+
+
+def tool_find_files(base, args):
+    """Find files by a glob pattern (e.g. '*.py', 'src/**/*.js', 'test_*') in the work folder."""
+    pattern = (args.get("pattern") or "").strip()
+    if not pattern:
+        raise ToolError("Give a glob pattern, for example '*.py' or 'src/**/*.js'.")
+    root = inside(base, args.get("path") or ".")
+    if not os.path.isdir(root):
+        raise ToolError("Folder not found.")
+    hits = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
+        for fn in filenames:
+            rel = os.path.relpath(os.path.join(dirpath, fn), base)
+            if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(fn, pattern):
+                hits.append(rel)
+                if len(hits) >= MAX_LISTING:
+                    break
+        if len(hits) >= MAX_LISTING:
+            break
+    if not hits:
+        return f"No files match {pattern}."
+    hits.sort()
+    return "\n".join(hits) + (f"\n[showing the first {MAX_LISTING}]" if len(hits) >= MAX_LISTING else "")
 
 
 def tool_search_files(base, args):
@@ -1274,14 +1335,17 @@ TOOLS = {
     "list_files": tool_list_files,
     "read_file": tool_read_file,
     "search_files": tool_search_files,
+    "find_files": tool_find_files,
     "write_file": tool_write_file,
     "edit_file": tool_edit_file,
+    "apply_patch": tool_apply_patch,
     "run_command": tool_run_command,
     "web_search": tool_web_search,
     "fetch_url": tool_fetch_url,
     "save_memory": tool_save_memory,
 }
-FOLDER_TOOLS = {"list_files", "read_file", "search_files", "write_file", "edit_file", "run_command"}
+FOLDER_TOOLS = {"list_files", "read_file", "search_files", "find_files", "write_file", "edit_file",
+                "apply_patch", "run_command"}
 
 
 # ---------------------------------------------------------------------------
@@ -1626,6 +1690,198 @@ TOOLS.update({
 # --- Experiment: background agents --------------------------------------------------
 AGENTS = {}                 # id -> job (in memory; a restart of OpenKatzeAI ends running agents)
 AGENT_MAX_RESULT = 8000     # characters of a tool result that the agent keeps
+AGENT_DONE_MARK = "GOAL COMPLETE"   # the model writes this only when the goal is truly finished
+AGENT_MAX_IDLE = 4          # no-tool replies without the done-mark before we accept the agent is finished
+AGENT_LOOP_REPEAT = 3       # the exact same action this many times in a row = stuck in a loop
+AGENT_MAX_SAME_ERROR = 4    # the same error this many times in the recent window = stuck
+AGENT_NO_PROGRESS = 8       # the exact same result this many times in a row = no progress
+AGENT_KEEP_RECENT = 12      # recent steps kept verbatim when older ones are summarised away
+AGENT_MAX_VERIFY = 2        # times a reviewer may send the agent back before we accept it is finished
+AGENT_MAX_CHILDREN = 8      # sub-agents one agent may spawn
+AGENT_MAX_TOTAL = 64        # safety cap on how many agents exist at once
+# Persisted agent jobs (so they resume after a restart) and recurring agents. Computed from STATE_DIR at
+# call time, because STATE_DIR can be redirected (e.g. in tests).
+def agents_dir():
+    return os.path.join(STATE_DIR, "agents")
+
+
+def schedules_path():
+    return os.path.join(STATE_DIR, "schedules.json")
+
+# Extra tools every background agent gets on top of the ones the page sent.
+AGENT_EXTRA_TOOLS = [
+    {"type": "function", "function": {"name": "ask_user", "description": "Ask the person one short question and "
+     "wait for their answer. Use ONLY when you are truly blocked and cannot reasonably decide yourself.",
+     "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}},
+    {"type": "function", "function": {"name": "spawn_agent", "description": "Start a sub-agent to work on a "
+     "well-defined subtask on its own. Returns its id. Use check_agent to see how it is doing.",
+     "parameters": {"type": "object", "properties": {"goal": {"type": "string"},
+                    "minutes": {"type": "integer"}}, "required": ["goal"]}}},
+    {"type": "function", "function": {"name": "check_agent", "description": "Check a sub-agent you started: its "
+     "status and latest message.", "parameters": {"type": "object",
+     "properties": {"id": {"type": "string"}}, "required": ["id"]}}},
+    {"type": "function", "function": {"name": "update_plan", "description": "Record or update your checklist of "
+     "subtasks and tick off the ones you finished. Call it after planning and whenever your progress changes.",
+     "parameters": {"type": "object", "properties": {"tasks": {"type": "array", "description": "The subtasks, each "
+      "an object {text, done}", "items": {"type": "object", "properties": {"text": {"type": "string"},
+      "done": {"type": "boolean"}}, "required": ["text"]}}}, "required": ["tasks"]}}},
+]
+AGENT_PERSIST_KEYS = ("id", "goal", "model", "helper_model", "status", "started", "deadline", "steps", "note",
+                      "folder", "mode", "commandNetwork", "searxng", "num_ctx", "think", "system", "tools",
+                      "plan", "summary", "tokens_in", "tokens_out", "parent", "children", "tasks", "changes")
+
+
+def agent_persist(job):
+    """Write an agent's state to disk so it can be picked up again after a restart."""
+    try:
+        private_dir(agents_dir())
+        safe_write(os.path.join(agents_dir(), job["id"] + ".json"),
+                   json.dumps({k: job.get(k) for k in AGENT_PERSIST_KEYS}, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+
+
+def agents_resume():
+    """On startup, pick up agents that were still working when the server last stopped."""
+    try:
+        files = sorted(os.listdir(agents_dir()))
+    except OSError:
+        return
+    for fn in files:
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(agents_dir(), fn), encoding="utf-8") as f:
+                job = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(job, dict) or job.get("status") not in ("running", "waiting", "planned"):
+            continue
+        job["stop"], job["status"] = False, "running"
+        AGENTS[job["id"]] = job
+        threading.Thread(target=agent_loop, args=(job,), kwargs={"resume": True}, daemon=True).start()
+
+
+def _conv_to_msgs(conv):
+    """Rebuild the model's message list from a saved conversation, to resume an agent mid-run."""
+    out = []
+    for mm in conv.get("messages", []):
+        if mm.get("_error"):
+            continue
+        msg = {"role": mm.get("role"), "content": mm.get("content") or ""}
+        if mm.get("tool_calls"):
+            msg["tool_calls"] = mm["tool_calls"]
+        if mm.get("role") == "tool" and mm.get("tool_name"):
+            msg["tool_name"] = mm["tool_name"]
+        out.append(msg)
+    return out
+
+
+def _normalise_tasks(tasks):
+    """Accept a checklist as a list of strings or {text, done} objects."""
+    out = []
+    if isinstance(tasks, list):
+        for t in tasks:
+            if isinstance(t, str) and t.strip():
+                out.append({"text": t.strip()[:300], "done": False})
+            elif isinstance(t, dict) and str(t.get("text") or "").strip():
+                out.append({"text": str(t["text"]).strip()[:300], "done": bool(t.get("done"))})
+    return out[:50]
+
+
+# Actions a background agent must get your approval for while it runs in "ask" mode.
+AGENT_APPROVAL_TOOLS = {"run_command", "run_root_command", "write_file", "edit_file", "apply_patch",
+                        "delete_tool", "delete_model", "download_model"}
+
+
+def _needs_approval(name):
+    return name in AGENT_APPROVAL_TOOLS or (isinstance(name, str) and name.startswith("my_"))
+
+
+# --- Undo: snapshot the work folder before an agent runs, so its changes can be rolled back ---------
+AGENT_SNAPSHOT_MAX = 50 * 1024 * 1024        # skip the snapshot if the folder is larger than this
+
+
+def _snapshot_dir(job):
+    return os.path.join(STATE_DIR, "agent-snapshots", job["id"])
+
+
+def _folder_files(root):
+    out = {}
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS]
+        for fn in fns:
+            p = os.path.join(dp, fn)
+            rel = os.path.relpath(p, root)
+            try:
+                with open(p, "rb") as f:
+                    out[rel] = hashlib.sha1(f.read()).hexdigest()
+            except OSError:
+                out[rel] = "?"
+    return out
+
+
+def agent_snapshot_take(job):
+    if not job.get("folder"):
+        return
+    try:
+        src = workdir(job["folder"])
+    except (ToolError, OSError):
+        return
+    total = 0
+    for dp, dns, fns in os.walk(src):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS]
+        for fn in fns:
+            try:
+                total += os.path.getsize(os.path.join(dp, fn))
+            except OSError:
+                pass
+        if total > AGENT_SNAPSHOT_MAX:
+            return                                       # too big to copy; skip the safety net
+    dest = _snapshot_dir(job)
+    try:
+        private_dir(os.path.dirname(dest))
+        if os.path.exists(dest):
+            shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(src, dest, ignore=shutil.ignore_patterns(*SKIP_DIRS), symlinks=True)
+    except (OSError, shutil.Error):
+        pass
+
+
+def agent_diff(job):
+    """What the agent changed in the folder, compared with the snapshot taken before it ran."""
+    snap = _snapshot_dir(job)
+    if not os.path.isdir(snap) or not job.get("folder"):
+        return None
+    try:
+        cur = workdir(job["folder"])
+    except (ToolError, OSError):
+        return None
+    a, b = _folder_files(snap), _folder_files(cur)
+    return {"added": sorted(set(b) - set(a)), "removed": sorted(set(a) - set(b)),
+            "changed": sorted(r for r in set(a) & set(b) if a[r] != b[r])}
+
+
+def agent_restore(job):
+    """Undo the agent's changes: put the folder back to the snapshot taken before it ran."""
+    snap = _snapshot_dir(job)
+    if not os.path.isdir(snap):
+        raise ToolError("No snapshot is available to undo.")
+    diff = agent_diff(job) or {"added": [], "removed": [], "changed": []}
+    cur = workdir(job["folder"])
+    for rel in diff["added"]:
+        try:
+            os.remove(os.path.join(cur, rel))
+        except OSError:
+            pass
+    for rel in diff["changed"] + diff["removed"]:
+        srcp, dstp = os.path.join(snap, rel), os.path.join(cur, rel)
+        try:
+            os.makedirs(os.path.dirname(dstp), exist_ok=True)
+            shutil.copy2(srcp, dstp)
+        except OSError:
+            pass
+    return diff
 
 
 def notify(text):
@@ -1636,6 +1892,45 @@ def notify(text):
                            capture_output=True, timeout=10)
         except (OSError, subprocess.SubprocessError):
             pass
+
+
+def _model_caps(name):
+    try:
+        return _ollama("/api/show", {"model": name}, timeout=30).get("capabilities") or []
+    except (urllib.error.URLError, OSError, ValueError):
+        return []
+
+
+def models_detailed():
+    """Installed models with their capabilities and a size score, for automatic model choice."""
+    out = []
+    for m in _ollama("/api/tags").get("models") or []:
+        name = m.get("name")
+        if not name:
+            continue
+        out.append({"name": name, "size": m.get("size") or 0, "caps": _model_caps(name)})
+    return out
+
+
+def _model_size_score(m):
+    mobj = re.search(r"(\d+(?:\.\d+)?)\s*[bB]\b", m.get("name", ""))
+    if mobj:
+        return float(mobj.group(1))
+    return (m.get("size") or 0) / 1e9
+
+
+def best_model(models, need_tools=True, prefer="large"):
+    """Pick the most suitable installed model. Tool-capable ones win when tools are needed; otherwise rank
+    by parameter size (largest for the real work, smallest for cheap helper calls)."""
+    cands = list(models or [])
+    if need_tools:
+        tooled = [m for m in cands if "tools" in (m.get("caps") or [])]
+        if tooled:
+            cands = tooled
+    if not cands:
+        return None
+    cands.sort(key=_model_size_score, reverse=(prefer == "large"))
+    return cands[0]["name"]
 
 
 def agent_start(req):
@@ -1651,34 +1946,304 @@ def agent_start(req):
         raise ToolError("Give a goal and a model.")
     if not 1 <= minutes <= 60 * 24 * 30:
         raise ToolError("The time limit must be between 1 minute and 30 days.")
+    if len([a for a in AGENTS.values() if a.get("status") in ("running", "waiting", "planned")]) >= AGENT_MAX_TOTAL:
+        raise ToolError("Too many agents are running; stop some first.")
     tools = req.get("tools") if isinstance(req.get("tools"), list) else []
+    helper = str(req.get("helper_model") or "")
+    if model.lower() == "auto":                          # model routing: pick the best installed model
+        mods = models_detailed()
+        chosen = best_model(mods, need_tools=bool(tools), prefer="large")
+        if not chosen:
+            raise ToolError("No installed model can be used; install one first.")
+        model = chosen
+        helper = helper or best_model(mods, need_tools=False, prefer="small") or model
     cid = "agent-" + secrets.token_hex(6)
     now = time.time()
-    job = {"id": cid, "goal": goal, "model": model, "status": "running", "started": now, "deadline": now + minutes * 60,
+    job = {"id": cid, "goal": goal, "model": model, "helper_model": helper, "status": "running", "started": now,
+           "deadline": now + minutes * 60,
            "steps": 0, "stop": False, "note": "", "folder": req.get("folder") or "", "mode": str(req.get("mode") or "auto"),
            "commandNetwork": req.get("commandNetwork") is True, "searxng": str(req.get("searxng") or ""),
            "num_ctx": int(req.get("num_ctx") or 16384), "think": req.get("think") is True,
-           "system": str(req.get("system") or ""), "tools": tools}
+           "system": str(req.get("system") or ""), "tools": tools, "plan": "", "summary": "", "question": "",
+           "tokens_in": 0, "tokens_out": 0, "parent": str(req.get("parent") or ""), "children": [],
+           "tasks": [], "pending": None, "changes": None}
     AGENTS[cid] = job
+    agent_persist(job)
     exp_log("Agent started", f"{goal[:200]} · {model} · {minutes} min")
     threading.Thread(target=agent_loop, args=(job,), daemon=True).start()
     return agent_public(job)
 
 
+def _schedules_load():
+    try:
+        with open(schedules_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _schedules_save(items):
+    try:
+        private_dir(STATE_DIR)
+        safe_write(schedules_path(), json.dumps(items, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+
+
+def schedule_add(req):
+    """A recurring agent: start the same goal every N minutes, or once at a given time."""
+    goal = str(req.get("goal") or "").strip()
+    model = str(req.get("model") or "").strip()
+    if not goal or not model:
+        raise ToolError("Give a goal and a model.")
+    try:
+        every = int(req.get("every_minutes") or 0)
+    except (TypeError, ValueError):
+        every = 0
+    try:
+        minutes = int(req.get("minutes") or 10)
+    except (TypeError, ValueError):
+        minutes = 10
+    if every and every < 5:
+        raise ToolError("The shortest interval is 5 minutes.")
+    item = {"id": "sched-" + secrets.token_hex(5), "goal": goal, "model": model, "minutes": max(1, minutes),
+            "every_minutes": every, "folder": req.get("folder") or "", "mode": str(req.get("mode") or "auto"),
+            "num_ctx": int(req.get("num_ctx") or 16384), "tools": req.get("tools") if isinstance(req.get("tools"), list) else [],
+            "system": str(req.get("system") or ""), "commandNetwork": req.get("commandNetwork") is True,
+            "searxng": str(req.get("searxng") or ""), "think": req.get("think") is True,
+            "created": time.time(), "next_run": time.time() + (every * 60 if every else 0), "last_run": 0, "enabled": True}
+    items = _schedules_load()
+    items.append(item)
+    _schedules_save(items)
+    return item
+
+
+def schedule_due(item, now):
+    """Is this schedule due to fire now? Pure, so it can be tested without waiting for the clock."""
+    if not item.get("enabled"):
+        return False
+    if item.get("next_run", 0) > now:
+        return False
+    if not item.get("every_minutes"):
+        return item.get("last_run", 0) == 0           # a one-off fires once
+    return True
+
+
+def schedules_tick(now=None):
+    """Fire any schedules that are due. Called on a timer and directly in tests."""
+    now = now or time.time()
+    items = _schedules_load()
+    changed = False
+    for item in items:
+        if not schedule_due(item, now):
+            continue
+        try:
+            if experiment_on("agent"):
+                agent_start({k: item.get(k) for k in ("goal", "model", "minutes", "folder", "mode", "num_ctx",
+                             "tools", "system", "commandNetwork", "searxng", "think")})
+        except ToolError:
+            pass
+        item["last_run"] = now
+        item["next_run"] = now + item["every_minutes"] * 60 if item.get("every_minutes") else now
+        if not item.get("every_minutes"):
+            item["enabled"] = False
+        changed = True
+    if changed:
+        _schedules_save(items)
+    return changed
+
+
+def schedules_loop():
+    while True:
+        time.sleep(30)
+        try:
+            schedules_tick()
+        except Exception:                                 # a bad schedule must never kill the timer
+            pass
+
+
 def agent_public(job):
-    return {k: job[k] for k in ("id", "goal", "model", "status", "started", "deadline", "steps", "note")}
+    return {k: job.get(k) for k in ("id", "goal", "model", "helper_model", "status", "started", "deadline",
+                                    "steps", "note", "plan", "tasks", "question", "pending", "changes",
+                                    "tokens_in", "tokens_out", "parent", "children")}
 
 
-def agent_loop(job):
-    system = job["system"] + ("\n\nYou are working as a background agent: nobody is watching and nobody can answer "
-                              "questions. Work step by step towards the goal with your tools. Do not ask questions; "
-                              "make reasonable choices and say which. When the goal is reached, give a short final "
-                              "report without calling a tool.")
-    msgs = [{"role": "system", "content": system}, {"role": "user", "content": job["goal"]}]
-    conv = {"id": job["id"], "title": "Agent: " + job["goal"][:60], "titleSet": True, "agent": True,
-            "folder": job["folder"], "model": job["model"], "updated": int(time.time() * 1000),
-            "messages": [{"role": "user", "content": job["goal"]}]}
-    errors, recent = 0, []
+def agent_spawn_child(parent, args):
+    """A tool: the agent starts a sub-agent for a subtask. Capped, and sub-agents may not spawn their own."""
+    running = [a for a in AGENTS.values() if a.get("status") in ("running", "waiting", "planned")]
+    if len(running) >= AGENT_MAX_TOTAL:
+        return "Error: too many agents are running right now."
+    if parent.get("parent"):
+        return "Error: a sub-agent may not spawn further sub-agents."
+    if len(parent.get("children") or []) >= AGENT_MAX_CHILDREN:
+        return "Error: this agent already started the maximum number of sub-agents."
+    goal = str(args.get("goal") or "").strip()
+    if not goal:
+        return "Error: give the sub-agent a goal."
+    try:
+        minutes = int(args.get("minutes"))
+    except (TypeError, ValueError):
+        minutes = max(1, int((parent["deadline"] - time.time()) / 60))
+    minutes = max(1, min(minutes, 60 * 24))
+    child = agent_start({"goal": goal, "model": parent["model"], "minutes": minutes, "folder": parent["folder"],
+                         "mode": parent["mode"], "commandNetwork": parent["commandNetwork"],
+                         "searxng": parent["searxng"], "num_ctx": parent["num_ctx"], "think": parent["think"],
+                         "system": parent["system"], "tools": parent["tools"], "parent": parent["id"]})
+    parent.setdefault("children", []).append(child["id"])
+    return (f"Started sub-agent {child['id']} for: {goal[:120]}. "
+            "Use check_agent with this id to see how it is doing.")
+
+
+def agent_check_child(parent, args):
+    """A tool: the agent checks a sub-agent it started."""
+    cid = str(args.get("id") or "")
+    child = AGENTS.get(cid)
+    if not child or cid not in (parent.get("children") or []):
+        return "Error: no such sub-agent."
+    last = ""
+    try:
+        for mm in reversed(conversation_read(cid).get("messages", [])):
+            if mm.get("role") == "assistant" and (mm.get("content") or "").strip():
+                last = mm["content"][:1000]
+                break
+    except ToolError:
+        pass
+    return (f"Sub-agent {cid}: status={child['status']}, steps={child['steps']}. "
+            f"Note: {child.get('note', '')}\nLatest: {last}")
+
+
+def _agent_sig(name, args):
+    """A signature of one action, with whitespace and case flattened, so near-identical repeats match."""
+    try:
+        a = " ".join(json.dumps(args, sort_keys=True, default=str).split()).lower()
+    except (TypeError, ValueError):
+        a = str(args).lower()
+    return (str(name).lower() or "?") + "|" + a
+
+
+def _agent_complete(job, messages, timeout=300):
+    """One plain model reply (no tools), used for planning, summarising and reviewing. Uses the cheaper
+    helper model when one was chosen. Returns text, or '' on failure."""
+    try:
+        r = _ollama("/api/chat", {"model": job.get("helper_model") or job["model"], "messages": messages, "stream": False,
+                                  "keep_alive": "30m", "options": {"num_ctx": job["num_ctx"]}}, timeout=timeout)
+        if r.get("error"):
+            return ""
+        return ((r.get("message") or {}).get("content") or "").strip()
+    except (urllib.error.URLError, OSError, ValueError, ToolError):
+        return ""
+
+
+def agent_plan(job):
+    """Before working, the agent writes a short numbered plan of the subtasks, so it does not lose the thread."""
+    return _agent_complete(job, [
+        {"role": "system", "content": "You are a planning assistant. Output only the plan, nothing else."},
+        {"role": "user", "content": "Goal:\n" + job["goal"] + "\n\nWrite a short numbered plan (3\u20137 concrete "
+         "subtasks) to reach this goal. Use lines like '1. \u2026'. Output only the numbered plan."}])
+
+
+def agent_summarise(job, older, prev):
+    """Fold older steps into a compact progress note, so the agent's memory is effectively unlimited."""
+    lines = []
+    for mm in older:
+        role, c = mm.get("role"), (mm.get("content") or "")[:1500]
+        if role == "tool":
+            lines.append("TOOL RESULT: " + c)
+        elif role == "assistant":
+            tc = mm.get("tool_calls")
+            if tc:
+                lines.append("ASSISTANT called: " + ", ".join((t.get("function") or {}).get("name") or "?" for t in tc))
+            if c:
+                lines.append("ASSISTANT: " + c)
+        elif role == "user":
+            lines.append("USER: " + c)
+    out = _agent_complete(job, [
+        {"role": "system", "content": "You summarise an agent's own work so it can carry on without the full history."},
+        {"role": "user", "content": "Goal:\n" + job["goal"] + "\n\nEarlier summary:\n" + (prev or "(none)") +
+         "\n\nSummarise the steps below into a compact progress note: what is done, what was learned (files, values, "
+         "decisions) and what still remains. Be specific.\n\n" + "\n".join(lines)}])
+    return out or ((prev + "\n" if prev else "") + "(Older steps were left out to save memory.)")
+
+
+def parse_text_tool_calls(content):
+    """Some models write tool calls as text instead of in the tool_calls field. Pull them out so the agent
+    can still act on them. Understands <tool_call>{...}</tool_call>, ```json {...}``` and a lone {name,arguments}."""
+    if not content:
+        return []
+    chunks = re.findall(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", content, re.S)
+    chunks += re.findall(r"```(?:json|tool_call)?\s*(\{.*?\})\s*```", content, re.S)
+    if not chunks:
+        m = re.search(r"\{[^{}]*\"name\"\s*:\s*\"[^\"]+\"[\s\S]*?\"arguments\"\s*:\s*\{[\s\S]*?\}\s*\}", content)
+        if m:
+            chunks.append(m.group(0))
+    out = []
+    for c in chunks:
+        try:
+            obj = json.loads(c)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        fn = obj.get("function") if isinstance(obj.get("function"), dict) else obj
+        name = fn.get("name")
+        args = fn.get("arguments")
+        if isinstance(name, str) and name:
+            out.append({"function": {"name": name, "arguments": args if isinstance(args, (dict, str)) else {}}})
+    return out
+
+
+def agent_verify(job, conv):
+    """A second-model reviewer checks the agent's claim that the goal is done. Returns (ok, reason).
+    If the reviewer cannot be reached it returns ok=True, so a failed check never blocks the agent forever."""
+    recent = [m for m in conv.get("messages", []) if m.get("role") in ("assistant", "tool") and not m.get("_error")]
+    transcript = "\n".join((("ASSISTANT: " if m["role"] == "assistant" else "TOOL: ") + (m.get("content") or "")[:800])
+                           for m in recent[-12:])
+    out = _agent_complete(job, [
+        {"role": "system", "content": "You are a strict reviewer. Reply with 'YES' if the goal is fully and "
+         "correctly achieved, or 'NO: <what is still missing>' if not. Nothing else."},
+        {"role": "user", "content": "Goal:\n" + job["goal"] + "\n\nThe agent reports it is finished. Based on its "
+         "work below, has the goal been fully and correctly achieved?\n\n" + transcript}])
+    if not out:
+        return True, ""
+    return out.strip().upper().startswith("YES"), out.strip()
+
+
+def agent_loop(job, resume=False):
+    system = job["system"] + (
+        "\n\nYou are working as a background agent: nobody is watching and nobody can answer questions. "
+        "Work step by step towards the goal with your tools. Do not ask questions; make reasonable "
+        "choices yourself and say which. Keep going on your own: look up what you are missing (in the "
+        "files, with commands or on the web), check your work by building or testing it, and fix the "
+        "problems you find instead of stopping. Never ask whether you may continue \u2014 just continue.\n\n"
+        "A numbered plan of the subtasks is written for you below. Work through it in order; at the start "
+        "of each message note which subtask you are on and which are done, and revise the plan if you "
+        "learn something that changes it.\n\n"
+        "You are NOT finished until every part of the goal is actually done and verified. Do not stop "
+        "early. When \u2014 and only when \u2014 the whole goal is reached and checked, write a short final "
+        "report and end it with the single line:\n" + AGENT_DONE_MARK + "\n"
+        "If you reply without calling any tool and without that line, you will be told to carry on, so "
+        "only write that line when you are genuinely done.")
+    errors, idle, sigs, results, verify = 0, 0, [], [], 0
+    pin = 2                                              # messages kept verbatim at the front (system + goal [+ plan])
+
+    if resume:
+        try:
+            conv = conversation_read(job["id"])
+        except ToolError:
+            conv = {"id": job["id"], "title": "Agent: " + job["goal"][:60], "titleSet": True, "agent": True,
+                    "folder": job["folder"], "model": job["model"], "updated": int(time.time() * 1000),
+                    "messages": [{"role": "user", "content": job["goal"]}]}
+        msgs = [{"role": "system", "content": system}] + _conv_to_msgs(conv)
+        msgs.append({"role": "user", "content": "(You were restarted. Continue from where you left off toward "
+                     "the goal; do not start over.)"})
+        conv["messages"].append({"role": "user", "content": "(Restarted; continuing.)", "_nudge": True})
+        pin = 1
+    else:
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": job["goal"]}]
+        conv = {"id": job["id"], "title": "Agent: " + job["goal"][:60], "titleSet": True, "agent": True,
+                "folder": job["folder"], "model": job["model"], "updated": int(time.time() * 1000),
+                "messages": [{"role": "user", "content": job["goal"]}]}
 
     def save(note=None):
         conv["updated"] = int(time.time() * 1000)
@@ -1688,8 +2253,21 @@ def agent_loop(job):
             conversation_write(conv)
         except (OSError, ToolError):
             pass
+        agent_persist(job)
 
     save()
+    if not resume and job.get("folder"):
+        agent_snapshot_take(job)                         # a safety net: lets you undo the agent's file changes
+    # Plan first, then execute: a short checklist the agent keeps in view so it does not wander over many steps.
+    if not resume:
+        job["plan"] = agent_plan(job) if not job["stop"] else ""
+        if job["plan"]:
+            plan_msg = {"role": "assistant", "content": "Plan:\n" + job["plan"]}
+            msgs.append(plan_msg)
+            conv["messages"].append({**plan_msg, "model": job["model"], "_plan": True})
+            pin = 3
+            job["note"] = "Planned the work; starting\u2026"
+            save()
     while True:
         if job["stop"]:
             job.update(status="stopped", note="Stopped by you.")
@@ -1702,7 +2280,7 @@ def agent_loop(job):
         body = {"model": job["model"], "messages": msgs, "stream": False, "keep_alive": "30m",
                 "options": {"num_ctx": job["num_ctx"]}}
         if job["tools"]:
-            body["tools"] = job["tools"]
+            body["tools"] = list(job["tools"]) + AGENT_EXTRA_TOOLS   # ask_user / spawn_agent / check_agent
         if job["think"]:
             body["think"] = True
         try:
@@ -1710,6 +2288,8 @@ def agent_loop(job):
             if r.get("error"):
                 raise ToolError(r["error"])
             errors = 0
+            job["tokens_in"] = job.get("tokens_in", 0) + int(r.get("prompt_eval_count") or 0)
+            job["tokens_out"] = job.get("tokens_out", 0) + int(r.get("eval_count") or 0)
         except (urllib.error.URLError, OSError, ValueError, ToolError) as e:
             detail = e.read().decode(errors="replace") if isinstance(e, urllib.error.HTTPError) else str(e)
             if "does not support tools" in detail:
@@ -1723,18 +2303,55 @@ def agent_loop(job):
             continue
         m = r.get("message") or {}
         job["steps"] += 1
-        a = {"role": "assistant", "content": m.get("content") or "", "model": job["model"]}
+        content = m.get("content") or ""
+        a = {"role": "assistant", "content": content, "model": job["model"]}
         if m.get("thinking"):
             a["thinking"] = m["thinking"]
         calls = m.get("tool_calls") or []
+        if not calls and AGENT_DONE_MARK.lower() not in content.lower():
+            calls = parse_text_tool_calls(content)       # models that write tool calls as plain text
         if calls:
             a["tool_calls"] = calls
         msgs.append({k: v for k, v in a.items() if k in ("role", "content", "tool_calls")})
         conv["messages"].append(a)
         if not calls:
-            job.update(status="done", note="Goal reached.")
+            if AGENT_DONE_MARK.lower() in content.lower():
+                # Before accepting the agent's word, have a reviewer check the goal is really met.
+                if verify < AGENT_MAX_VERIFY:
+                    ok, reason = agent_verify(job, conv)
+                    if not ok:
+                        verify += 1
+                        idle = 0
+                        back = ("A reviewer checked your work and it is NOT done yet: " + reason +
+                                "\nKeep working with your tools to fix this, then report again ending in " +
+                                AGENT_DONE_MARK + ".")
+                        msgs.append({"role": "user", "content": back})
+                        conv["messages"].append({"role": "user", "content": back, "_nudge": True})
+                        job["note"] = "Reviewer sent it back; continuing\u2026"
+                        save()
+                        continue
+                job.update(status="done", note="Goal reached.")
+                save()
+                break
+            idle += 1
+            if idle >= AGENT_MAX_IDLE:
+                # It keeps stopping without finishing the work; accept it as done rather than loop forever.
+                job.update(status="done", note="Finished (no completion mark after several checks).")
+                save()
+                break
+            # The model stopped without calling a tool and without the completion mark: push it to carry on.
+            nudge = ("You stopped without calling a tool and without writing \"" + AGENT_DONE_MARK + "\". "
+                     "Re-read the goal and your plan and check that every subtask is really finished and tested. "
+                     "If anything is still missing, keep working now with your tools. Only if it is genuinely "
+                     "complete and verified, reply with your final report ending in the line " + AGENT_DONE_MARK + ".")
+            msgs.append({"role": "user", "content": nudge})
+            conv["messages"].append({"role": "user", "content": nudge, "_nudge": True})
+            job["note"] = "Checking the goal is really done\u2026"
             save()
-            break
+            continue
+        idle = 0
+        job["note"] = "Working\u2026 " + ", ".join(
+            (c.get("function") or {}).get("name") or "?" for c in calls)[:200]
         for c in calls:
             f = c.get("function") or {}
             name, args = f.get("name"), f.get("arguments") or {}
@@ -1743,27 +2360,85 @@ def agent_loop(job):
                     args = json.loads(args)
                 except ValueError:
                     args = {}
-            try:
-                result = str(run_tool(name, args, folder=job["folder"], mode=job["mode"],
-                                      command_network=job["commandNetwork"], searxng=job["searxng"]))
-            except ToolError as e:
-                result = f"Error: {e}"
-            except Exception as e:                       # never let one tool end the agent
-                result = f"Error: {type(e).__name__}: {e}"
-            if name == "switch_model" and not result.startswith("Error"):
-                job["model"] = str(args.get("name"))
+            if not isinstance(args, dict):
+                args = {}
+            if name == "ask_user":                       # human-in-the-loop: pause and wait for an answer
+                question = str(args.get("question") or "").strip() or "Your input, please."
+                job.update(status="waiting", question=question, note="Waiting for your answer: " + question[:120])
+                job["answer"] = None
+                save()
+                while job.get("answer") is None and not job["stop"] and time.time() <= job["deadline"]:
+                    time.sleep(1)
+                ans = job.pop("answer", None)
+                job.update(status="running", question="")
+                result = ans if ans else "(No answer came in time; decide yourself and continue.)"
+            elif name == "spawn_agent":
+                result = agent_spawn_child(job, args)
+            elif name == "check_agent":
+                result = agent_check_child(job, args)
+            elif name == "update_plan":                  # a structured checklist the agent keeps and ticks off
+                job["tasks"] = _normalise_tasks(args.get("tasks"))
+                done = sum(1 for t in job["tasks"] if t.get("done"))
+                result = f"Plan updated: {done}/{len(job['tasks'])} subtasks done."
+            elif job["mode"] == "ask" and _needs_approval(name):
+                # Approval queue: in "ask" mode a risky action waits for your yes/no from the UI.
+                job.update(status="waiting", pending={"name": name, "args": args},
+                           note="Waiting for approval: " + str(name))
+                job["approval"] = None
+                save()
+                while job.get("approval") is None and not job["stop"] and time.time() <= job["deadline"]:
+                    time.sleep(1)
+                decision = job.pop("approval", None)
+                job.update(status="running", pending=None)
+                if decision is not True:
+                    result = "You did not approve this action; skip it and continue a different way."
+                else:
+                    try:
+                        result = str(run_tool(name, args, folder=job["folder"], mode=job["mode"],
+                                              command_network=job["commandNetwork"], searxng=job["searxng"]))
+                    except ToolError as e:
+                        result = f"Error: {e}"
+                    except Exception as e:
+                        result = f"Error: {type(e).__name__}: {e}"
+                    if name == "switch_model" and not result.startswith("Error"):
+                        job["model"] = str(args.get("name"))
+            else:
+                try:
+                    result = str(run_tool(name, args, folder=job["folder"], mode=job["mode"],
+                                          command_network=job["commandNetwork"], searxng=job["searxng"]))
+                except ToolError as e:
+                    result = f"Error: {e}"
+                except Exception as e:                   # never let one tool end the agent
+                    result = f"Error: {type(e).__name__}: {e}"
+                if name == "switch_model" and not result.startswith("Error"):
+                    job["model"] = str(args.get("name"))
             if len(result) > AGENT_MAX_RESULT:
                 result = result[:AGENT_MAX_RESULT] + "\n[shortened]"
             msgs.append({"role": "tool", "content": result, "tool_name": name})
             conv["messages"].append({"role": "tool", "content": result, "tool_name": name, "_args": args})
-            recent.append(json.dumps([name, args], sort_keys=True))
-        if len(recent) >= 3 and len(set(recent[-3:])) == 1 and len(recent) - len(set(recent)) >= 2:
-            job.update(status="stuck", note="It repeated the same action three times.")
+            sigs.append(_agent_sig(name, args))
+            results.append(result)
+        # --- stuck / no-progress detection ---
+        if len(sigs) >= AGENT_LOOP_REPEAT and len(set(sigs[-AGENT_LOOP_REPEAT:])) == 1:
+            job.update(status="stuck", note=f"It repeated the same action {AGENT_LOOP_REPEAT} times in a row.")
             break
-        # Keep the conversation within the model's memory: the goal plus the most recent steps.
-        if len(json.dumps(msgs)) > job["num_ctx"] * 3:
-            msgs = msgs[:2] + [{"role": "user", "content": "(Older steps were left out to save memory.)"}] + msgs[-20:]
+        recent_errs = [x for x in results[-AGENT_MAX_SAME_ERROR:] if x.startswith("Error")]
+        if len(recent_errs) >= AGENT_MAX_SAME_ERROR and len({e[:160] for e in recent_errs}) == 1:
+            job.update(status="stuck", note="The same error kept happening: " + recent_errs[-1][:160])
+            break
+        if len(results) >= AGENT_NO_PROGRESS and len(set(results[-AGENT_NO_PROGRESS:])) == 1:
+            job.update(status="stuck", note=f"No progress: the same result came back {AGENT_NO_PROGRESS} times.")
+            break
+        # Effectively unlimited memory: when the conversation outgrows the window, fold the older steps
+        # (everything after the pinned goal/plan, except the most recent ones) into a running summary.
+        if len(json.dumps(msgs)) > job["num_ctx"] * 3 and len(msgs) > pin + AGENT_KEEP_RECENT + 1:
+            older = msgs[pin:len(msgs) - AGENT_KEEP_RECENT]
+            job["summary"] = agent_summarise(job, older, job.get("summary", ""))
+            note_msg = {"role": "user", "content": "Summary of earlier steps (older messages were removed "
+                        "to save memory):\n" + job["summary"]}
+            msgs = msgs[:pin] + [note_msg] + msgs[-AGENT_KEEP_RECENT:]
         save()
+    job["changes"] = agent_diff(job)                     # what the agent changed in the folder (for undo)
     save(f"Agent {job['status']}: {job['note']}")
     exp_log(f"Agent {job['status']}", f"{job['goal'][:200]} · {job['steps']} steps")
     notify(f"Agent {job['status']}: {job['goal'][:80]}")
@@ -2011,6 +2686,8 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/app/status":
             return self._json(200, {"search": "local" if LocalSearch.reachable(0.5) else
                                     "starting" if LocalSearch.installed() else "none"})
+        if url.path == "/app/schedules":
+            return self._json(200, {"schedules": _schedules_load()})
         if url.path == "/app/conversations":
             query = q.get("search", [""])[0]
             return self._json(200, {"conversations": conversation_search(query) if query else conversation_list()})
@@ -2107,7 +2784,8 @@ class Handler(SimpleHTTPRequestHandler):
             result["unloaded"] = unload_models()
             return self._json(200, result)
         if self.path.startswith("/app/experiments") or self.path.startswith("/app/agents") or self.path.startswith("/app/root") \
-                or self.path.startswith("/app/browser") or self.path.startswith("/app/tools/"):
+                or self.path.startswith("/app/browser") or self.path.startswith("/app/tools/") \
+                or self.path.startswith("/app/schedules"):
             try:
                 req = json.loads(self._body() or b"{}")
             except ValueError:
@@ -2130,6 +2808,32 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ToolError("No such agent.")
                 job["stop"] = True
                 return self._json(200, agent_public(job))
+            if self.path.startswith("/app/agents/") and self.path.endswith("/answer"):
+                job = AGENTS.get(self.path.split("/")[3])
+                if not job:
+                    raise ToolError("No such agent.")
+                job["answer"] = str(req.get("answer") or "")
+                return self._json(200, agent_public(job))
+            if self.path.startswith("/app/agents/") and self.path.endswith("/approve"):
+                job = AGENTS.get(self.path.split("/")[3])
+                if not job:
+                    raise ToolError("No such agent.")
+                job["approval"] = req.get("approve") is True
+                return self._json(200, agent_public(job))
+            if self.path.startswith("/app/agents/") and self.path.endswith("/undo"):
+                job = AGENTS.get(self.path.split("/")[3])
+                if not job:
+                    raise ToolError("No such agent.")
+                if job.get("status") in ("running", "waiting", "planned"):
+                    raise ToolError("Stop the agent before undoing its changes.")
+                return self._json(200, {"undone": agent_restore(job)})
+            if self.path == "/app/schedules":
+                schedule_add(req)
+                return self._json(200, {"schedules": _schedules_load()})
+            if self.path.startswith("/app/schedules/") and self.path.endswith("/delete"):
+                sid = self.path.split("/")[3]
+                _schedules_save([x for x in _schedules_load() if x.get("id") != sid])
+                return self._json(200, {"schedules": _schedules_load()})
             if self.path == "/app/root/unlock":
                 if not experiment_on("root"):
                     raise ToolError("The experiment 'Root mode' is switched off.")
@@ -2688,6 +3392,8 @@ def main():
     launch = load_secret()
     protect_private_files()
     threading.Thread(target=auto_backup_loop, daemon=True).start()     # daily backup of conversations and memory
+    threading.Thread(target=schedules_loop, daemon=True).start()       # recurring agents
+    agents_resume()                                                    # pick up agents that a restart interrupted
     print(f"OpenKatzeAI is running at {url}")
     # "./start.sh --stop" sends SIGTERM: stop the same clean way as Ctrl+C.
     def on_terminate(*_):

@@ -3,6 +3,84 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.8.0 – 21 December 2026
+
+**More control over autonomous agents, and smarter defaults.**
+
+- **Undo an agent's file changes.** Before an agent starts, the work folder is
+  snapshotted (folders under ~50 MB); when it finishes you get a list of what it
+  added, changed and removed, and `POST /app/agents/<id>/undo` rolls the folder
+  back to the snapshot.
+- **Approval queue.** An agent set to *ask* mode now pauses on risky actions
+  (`run_command`, `write_file`, `apply_patch`, root, model and tool changes, …)
+  and waits for your yes/no via `POST /app/agents/<id>/approve` — so you stay in
+  control even when the tab is closed, instead of the action being skipped.
+- **Automatic model choice.** Start an agent with model `auto` and the best
+  installed tool-capable model is picked for the work, with a smaller model used
+  for the cheap planning, summarising and reviewing calls.
+- **Structured checklist.** Agents get an `update_plan` tool to record their
+  subtasks and tick them off, shown through the agent API alongside the plan.
+- **`find_files` tool.** Find files by glob (`*.py`, `src/**/*.js`, `test_*`) in
+  the work folder — in chat and for agents.
+- New tests for all of the above; full backend suite green (89 passed).
+
+## 1.7.0 – 21 December 2026
+
+**Agents that think bigger and keep their state.** A batch of autonomy upgrades
+for background agents.
+
+- **Survive a restart.** Agent state is now written to disk and agents that were
+  still running when the server stopped are picked up again on startup, from
+  where they left off (`agents/` under the state folder).
+- **Second-model review.** Before an agent accepts that the goal is done, a
+  reviewer model checks the work; if it says "not yet", the agent is sent back
+  to keep working (up to a couple of times) instead of finishing on its own say-so.
+- **Ask when truly stuck.** An agent can call `ask_user` to pause and wait for
+  your answer (bounded by its time limit), for the rare case where it genuinely
+  cannot decide — answer via `POST /app/agents/<id>/answer`.
+- **Sub-agents.** An agent can `spawn_agent` for a well-defined subtask and
+  `check_agent` on its progress, with caps on how many run at once and no
+  grandchildren.
+- **Recurring agents.** Schedule an agent to run every N minutes (or once at a
+  time) via `/app/schedules`; a timer fires the due ones.
+- **Token meter.** Each agent now tracks prompt/response token counts, shown
+  through the agent API.
+- **Reads tool calls written as text.** Models that emit a tool call as plain
+  text (``` ```json {…} ``` ``` or `<tool_call>…`) instead of in the tool-calls
+  field are now understood.
+- **`apply_patch` tool.** Make several edits to one file in one atomic call
+  (all-or-nothing); available in chat and to agents, with a diff preview.
+- New tests across all of the above; full suite green.
+
+## 1.6.0 – 20 December 2026
+
+**More autonomous.** Autonomous and Fully-free chats now keep working until the
+task is really done, instead of stopping after 100 steps.
+
+- **No step wall in the autonomous modes.** *Ask first* keeps its small cap (30
+  steps), but *Autonomous* and *Fully free* run without a step limit. A new
+  guard stops cleanly if the model repeats the exact same action three times in
+  a row, and the Stop button and a one-click *Continue* are always there, so
+  "no limit" stays safe.
+- **Background agents no longer stop early.** An agent used to finish the moment
+  the model answered without calling a tool, even when the goal was not done.
+  Now it must confirm completion with a `GOAL COMPLETE` line; otherwise the
+  agent nudges it to re-check the goal and carry on (up to a few times before it
+  gives up), and it shows a live progress note while it works.
+- **Plan, then execute.** A background agent first writes a short numbered plan
+  of the subtasks and keeps it pinned in view, so it works through the goal in
+  order instead of wandering over many steps. The plan shows in its conversation.
+- **Smarter stuck-detection.** Besides the exact-same-action loop, the agent now
+  also stops when the *same error* keeps coming back (4×) or when a run makes
+  *no progress* (the same result 8× in a row), with near-identical actions
+  matched by a whitespace- and case-flattened signature.
+- **Effectively unlimited memory.** When a background agent's conversation
+  outgrows its context window, the older steps are folded into a running summary
+  (what is done, what was learned, what remains) instead of being dropped, so
+  the agent keeps the thread over very long runs.
+- New tests: `test_carries_on_when_it_stops_early`,
+  `test_stops_on_the_same_error_repeating`, `test_plan_and_rolling_summary_helpers`.
+
 ## 1.5.0 – 11 December 2026
 
 **Experimental (risky on purpose).** A new part of the settings with proofs of

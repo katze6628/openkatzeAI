@@ -217,8 +217,9 @@ the top, and the chat itself.
 **Under the last answer**
 
 - **Continue** appears when an answer was cut off because the conversation
-  memory was full, when you stopped it, or when the model reached the
-  maximum number of steps. One click lets the model go on where it stopped.
+  memory was full, when you stopped it, when the model reached the step limit
+  (*Ask first* only), or when it was stopped for repeating the same action
+  three times. One click lets the model go on where it stopped.
 - **Regenerate** writes a new answer to the same question. Use **‹ 1 / 3 ›**
   to switch between the versions.
 - **Other model ▾** writes a new answer with a different model, which is handy
@@ -365,11 +366,13 @@ File actions can never reach outside the chosen folder.
 - **Ask first** – the model asks before it writes, edits or runs anything.
   You can allow once, allow everything for the rest of the conversation, or
   deny. Commands run in the sandbox.
-- **Autonomous** – the model keeps working until the task is done. It asks
-  before risky commands such as `rm`, `sudo`, `systemctl` or `git push`, and
-  once the conversation contains text from web pages it also asks before
-  writing files, running commands or saving memories (see
-  [hidden instructions](#privacy-and-freedom)). Commands run in the sandbox.
+- **Autonomous** – the model keeps working until the task is done, with no step
+  limit (it stops only when it finishes, when you press Stop, or if it repeats
+  the same action three times). It asks before risky commands such as `rm`,
+  `sudo`, `systemctl` or `git push`, and once the conversation contains text
+  from web pages it also asks before writing files, running commands or saving
+  memories (see [hidden instructions](#privacy-and-freedom)). Commands run in
+  the sandbox.
 - **Fully free** – the model never asks and there is **no sandbox**.
   Everything runs immediately with your own rights, including deleting files
   and `sudo`. OpenKatzeAI asks you to confirm when you switch it on. Only use
@@ -393,7 +396,11 @@ on.
 | **The model writes its own tools** | The model writes a Python tool (`create_tool`) and uses it right away as `my_<name>`, also in later conversations, until it or you delete it. Tools run like commands: in the sandbox in *Ask first* and *Autonomous*. | Code nobody checked; in *Fully free* without the sandbox. |
 | **Root mode (sudo)** | The model can run commands as root (`run_root_command`), outside the sandbox, after you unlock it with your password. The password stays **only in memory**, for 15 minutes, is never written down or shown to the model, and sudo's own login cache is not used. It asks before every root command, except in *Fully free*. | One wrong command can break your system. |
 | **The model manages its own models** | It lists, downloads, deletes and switches models; after `switch_model` the next step runs on the other model. | Gigabytes of downloads, deleted models, models with any licence. |
-| **Background agents** | Switch on the **Agent** chip, type a goal and send it, and choose a time limit (minutes, hours or days). The model then works on it **on the server**, also when you close the page, until the goal is reached, the time is up, it gets stuck (the same action three times, a model without tools, repeated errors) or you stop it. Its work is a normal conversation that updates while you watch; a desktop notification says when it ends. | Nobody watches; it never asks for permission. |
+| **Background agents** | Switch on the **Agent** chip, type a goal and send it, and choose a time limit (minutes, hours or days). The model first writes a short **numbered plan** of the subtasks and keeps it in view, then works through it **on the server**, also when you close the page, until the goal is reached, the time is up, it gets stuck or you stop it. It does not stop early: if it answers without finishing, the agent re-checks the goal and tells it to carry on, and it only counts the goal as done once it writes a `GOAL COMPLETE` line. It gets **stuck** when the same action repeats three times, the same error keeps coming back, a run makes no progress, the model cannot use tools, or errors pile up. Over long runs its **memory is effectively unlimited**: older steps are folded into a running summary instead of being dropped. Its work is a normal conversation that updates while you watch (with a live progress note); a desktop notification says when it ends.
+
+Agents also: **survive a restart** (their state is saved and resumed on startup); **check their own work** with a second-model reviewer before finishing; can **ask you a question** and wait (`ask_user`) when truly blocked; can **start sub-agents** for subtasks (`spawn_agent` / `check_agent`); keep a **checklist** they tick off (`update_plan`); and track their **token use**. You can run the same agents **on a schedule** via `/app/schedules`.
+
+More control: start an agent with model **`auto`** to let it pick the best installed model (and a smaller one for planning/summarising/reviewing); run it in **ask mode** so risky actions pause for your approval (`/app/agents/<id>/approve`) even when the tab is closed; and **undo** everything an agent changed in the folder with `/app/agents/<id>/undo` (the folder is snapshotted before it runs). A `find_files` tool finds files by glob pattern. | Nobody watches; it never asks for permission. |
 
 How the browser is controlled: through the Chrome DevTools Protocol over a
 private pipe (`--remote-debugging-pipe`), not a network port, so no other

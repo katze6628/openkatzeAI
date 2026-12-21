@@ -28,7 +28,9 @@ function signedOut(){
 }
 const DEFAULT_MODEL = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M";
 const KEEP_ALIVE = "30m";
-const MAX_STEPS = {ask: 30, auto: 100, free: 200};
+// Steps per turn. 0 = no limit: autonomous and fully-free keep working until the task is done
+// (a repeated-action guard and the Stop button keep that safe). Ask-first keeps a small cap.
+const MAX_STEPS = {ask: 30, auto: 0, free: 0};
 const CHARS_PER_TOKEN = 3.2;      // cautious estimate for prose and code
 const TOKENS_PER_IMAGE = 1000;
 const SUMMARISE_AT = 0.75;        // summarise the older part at 75 % full
@@ -769,8 +771,10 @@ function toolLabel(name, a){
     list_files:   !a.path || a.path === "." ? "Looks at the folder" : "Looks at folder " + a.path,
     read_file:    "Reads " + (a.path || ""),
     search_files: "Searches files for: " + (a.pattern || ""),
+    find_files:   "Finds files: " + (a.pattern || ""),
     write_file:   (a.append ? "Adds to " : "Writes ") + (a.path || ""),
     edit_file:    "Edits " + (a.path || ""),
+    apply_patch:  "Patches " + (a.path || "") + (Array.isArray(a.edits) ? ` (${a.edits.length} edits)` : ""),
     run_command:  "Runs: " + (a.command || ""),
     web_search:   "Searches the web: " + (a.query || ""),
     fetch_url:    "Opens " + (a.url || ""),
@@ -860,7 +864,7 @@ function drawTurnBar(){
   }
   bar.querySelector('[data-a="again"]').onclick = () => regenerate();
   const lastMsg = current.messages[current.messages.length - 1];
-  if(lastMsg && lastMsg.role === "assistant" && (lastMsg._cutoff || lastMsg._stopped || /^Stopped after \d+ steps/.test(lastMsg._error || ""))){
+  if(lastMsg && lastMsg.role === "assistant" && (lastMsg._cutoff || lastMsg._stopped || /^Stopped(:| after \d+ steps)/.test(lastMsg._error || ""))){
     // The answer was cut off, stopped by you, or hit the step limit: one click to let the model go on.
     const c = document.createElement("button"); c.dataset.a = "continue"; c.textContent = "Continue"; c.title = "Let the model go on where it stopped";
     c.onclick = () => { $("#input").value = "Continue where you stopped."; send(); };
@@ -940,12 +944,18 @@ const TOOLS_FOLDER = [
     {path: {type: "string", description: "Path relative to the work folder"}, start_line: {type: "integer", description: "Optional: start at this line (for long files)"}}, ["path"]),
   fn("search_files", "Search all text files in the work folder (or a subfolder) for text or a regular expression. Returns file, line number and the matching line. Also matches file names.",
     {pattern: {type: "string", description: "Text or regular expression (case-insensitive)"}, path: {type: "string", description: "Optional subfolder to search in"}}, ["pattern"]),
+  fn("find_files", "Find files by name with a glob pattern (e.g. '*.py', 'src/**/*.js', 'test_*') in the work folder. Returns matching file paths.",
+    {pattern: {type: "string", description: "Glob pattern"}, path: {type: "string", description: "Optional subfolder to search in"}}, ["pattern"]),
   fn("write_file", "Create a new file, or replace a file completely with new content. Long files (more than about 150 lines) must be written in parts: first call write_file with the first part, then call it again with append: true for each next part.",
     {path: {type: "string", description: "Path relative to the work folder"}, content: {type: "string", description: "The content of the file (or of this part)"},
      append: {type: "boolean", description: "Optional: true adds the content to the end of the existing file instead of replacing it"}}, ["path", "content"]),
   fn("edit_file", "Change part of an existing file by replacing an exact piece of text. Preferred over write_file for small changes. old_text must match the file exactly (including spaces and indentation) and occur once, unless replace_all is true.",
     {path: {type: "string", description: "Path relative to the work folder"}, old_text: {type: "string", description: "The exact text to replace"},
      new_text: {type: "string", description: "The new text"}, replace_all: {type: "boolean", description: "Replace every occurrence"}}, ["path", "old_text", "new_text"]),
+  fn("apply_patch", "Make several edits to one file in a single call. edits is a list of {old_text, new_text}. All or nothing: if any old_text is missing or occurs more than once, the file is left untouched. Preferred for a multi-part change to one file.",
+    {path: {type: "string", description: "Path relative to the work folder"},
+     edits: {type: "array", description: "List of edits, each an object with old_text and new_text",
+             items: {type: "object", properties: {old_text: {type: "string"}, new_text: {type: "string"}}, required: ["old_text", "new_text"]}}}, ["path", "edits"]),
   fn("run_command", "Run a bash command in the work folder (Linux). Returns the output and exit code. No interactive programs.",
     {command: {type: "string", description: "The command"}}, ["command"]),
 ];
@@ -1007,7 +1017,7 @@ function toolList(){
     ...(expOn("tools") ? [...TOOLS_SELFMADE, ...customToolList()] : []),
     ...(expOn("root") ? TOOLS_ROOT : []), ...(expOn("models") ? TOOLS_MODELS : [])];
 }
-const CHANGES = new Set(["write_file", "edit_file", "run_command", "create_tool", "delete_tool", "download_model", "delete_model"]);
+const CHANGES = new Set(["write_file", "edit_file", "apply_patch", "run_command", "create_tool", "delete_tool", "download_model", "delete_model"]);
 // Even in autonomous mode the user is asked before these commands run.
 const RISKY = /(^|[\s;&|(`$])(sudo|su|pkexec|doas|rm|rmdir|shred|dd|mkfs(\.\w+)?|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt|systemctl|kill|pkill|killall|truncate)(\s|$)|\bfind\b[^\n]*\s-delete\b|\bgit\s+(push|reset\s+--hard|clean|checkout\s+--)\b|\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z)?sh\b|>\s*\/dev\/(sd|nvme)|\bchmod\s+-R\b|\bchown\b|:\(\)\s*\{/i;
 // Text from web pages stays in the conversation and can contain hidden instructions for AI models
@@ -1096,7 +1106,7 @@ function systemPrompt(withTools, model){
     s += "\n\nYou have no internet access right now. Say so honestly when your information may be out of date.";
   }
   if(withTools && settings.folder){
-    s += `\n\nThe user gave you access to the folder: ${settings.folder}\nYou can list files (list_files), read them (read_file), search them (search_files), create or completely rewrite files (write_file), change parts of existing files (edit_file, preferred for small changes) and run bash commands (run_command; the working directory is this folder). Use paths relative to this folder. Look at what is there before you change something. Briefly say what you did when you are done.`;
+    s += `\n\nThe user gave you access to the folder: ${settings.folder}\nYou can list files (list_files), read them (read_file), search them (search_files), create or completely rewrite files (write_file), change parts of existing files (edit_file, or apply_patch for several edits to one file at once, preferred for small changes) and run bash commands (run_command; the working directory is this folder). Use paths relative to this folder. Look at what is there before you change something. Briefly say what you did when you are done.`;
     if(settings.mode !== "free")
       s += `\nCommands run in a sandbox: only this folder can be changed, the user's home folder is hidden${settings.commandNetwork ? "" : ", and there is no network (also no access to Ollama or other local services)"}. That is a limit of the sandbox, not of the computer: you yourself run on Ollama on this computer.`;
   }
@@ -1244,8 +1254,9 @@ async function answer(model){
   let withTools = can(model, "tools");
   let finished = false, cuts = 0, recovered = false;
   try{
-    const maxSteps = MAX_STEPS[settings.mode];
-    for(let step = 0; step < maxSteps; step++){
+    const maxSteps = MAX_STEPS[settings.mode];   // 0 = no limit (autonomous / fully free)
+    const recentCalls = [];                      // to spot a model stuck repeating the same action
+    for(let step = 0; !maxSteps || step < maxSteps; step++){
       try{ await summariseIfNeeded(model, false); }
       catch(e){ if(e.name === "AbortError") throw e; toast("Summarising failed: " + e.message); status(""); }
       const m = {role: "assistant", content: "", thinking: "", _live: true, model};
@@ -1352,7 +1363,16 @@ async function answer(model){
           }
         }
       }
-      if(step === maxSteps - 1){
+      // Guard for the unlimited modes: if the model repeats the exact same action three times in a row
+      // it is stuck in a loop, so stop and let the user step in instead of running forever.
+      const sig = JSON.stringify(m.tool_calls.map(c => [c.function && c.function.name, argsOf(c)]));
+      recentCalls.push(sig);
+      if(recentCalls.length >= 3 && recentCalls.slice(-3).every(x => x === sig)){
+        current.messages.push({role: "assistant", content: "",
+          _error: `Stopped: the model repeated the same action three times. Type "continue" to try again.`});
+        update(current.messages.length - 1); finished = true; break;
+      }
+      if(maxSteps && step === maxSteps - 1){
         current.messages.push({role: "assistant", content: "", _error: `Stopped after ${maxSteps} steps. Type "continue" to go on.`});
         update(current.messages.length - 1);
       }
@@ -1398,13 +1418,15 @@ function askPermission(name, args){
     else if(String(name).startsWith("my_") || /_model$|^delete_tool$/.test(name)) detail = esc(name + " " + JSON.stringify(args));
     else if(name === "save_memory") detail = esc(args.fact || "");
     else if(name === "edit_file") detail = esc(args.path || "") + (args.replace_all ? " (every occurrence)" : "") + "\n\n" + diffHtml(args.old_text, args.new_text);
+    else if(name === "apply_patch") detail = esc(args.path || "") + "\n\n" + (Array.isArray(args.edits) ? args.edits : [])
+      .map(e => diffHtml(e && e.old_text, e && e.new_text)).join("\n");
     else { const c = String(args.content || ""); detail = esc(`${args.path}\n\n${c.slice(0, 3000)}${c.length > 3000 ? "\n…" : ""}`); }
     const question = risky ? "This command can delete files or change your system. Allow it?"
       : name === "run_root_command" ? "May I run this command AS ROOT (outside the sandbox)?"
       : name === "create_tool" ? "May I create this tool for myself?" : String(name).startsWith("my_") ? "May I use my self-made tool?"
       : name === "download_model" ? "May I download this model?" : name === "delete_model" ? "May I delete this model?"
       : name === "delete_tool" ? "May I delete this tool?"
-      : name === "run_command" ? "May I run this command?" : name === "edit_file" ? "May I make this change?"
+      : name === "run_command" ? "May I run this command?" : (name === "edit_file" || name === "apply_patch") ? "May I make this change?"
       : name === "save_memory" ? "May I remember this for future conversations?"
       : args.append ? "May I add this to the file?" : "May I write this file?";
     const where = name !== "run_command" ? "" : settings.mode === "free" ? ""

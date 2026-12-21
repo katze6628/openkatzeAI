@@ -229,9 +229,191 @@ class BackgroundAgents(Base):
             self.assertEqual(f.read(), "made by the agent\n")
         c = s.conversation_read(job["id"])
         self.assertTrue(c["agent"])
-        self.assertEqual([m["role"] for m in c["messages"]], ["user", "assistant", "tool", "assistant", "assistant"])
+        # The agent plans first (an assistant message), then acts, then reports.
+        self.assertEqual([m["role"] for m in c["messages"]],
+                         ["user", "assistant", "assistant", "tool", "assistant", "assistant"])
+        self.assertTrue(any(m.get("_plan") for m in c["messages"]), "the agent should write a plan first")
+        self.assertEqual(job["plan"], "1. First subtask\n2. Second subtask")
         self.assertIn("Done: agent.txt is written.", json.dumps(c))
         self.assertTrue(any("Agent done" in l for l in self.log()))
+
+    def test_stops_on_the_same_error_repeating(self):
+        # A tool that keeps failing the same way makes the agent give up instead of looping forever.
+        job = self.start("agent keeps erroring")
+        self.wait(job)
+        self.assertEqual(job["status"], "stuck", job)
+        self.assertIn("same error", job["note"])
+
+    def test_carries_on_when_it_stops_early(self):
+        # The model stops without finishing: the agent nudges it and it keeps working until the goal is done.
+        job = self.start("agent persist: keep going until done")
+        self.wait(job)
+        self.assertEqual(job["status"], "done", job)
+        with open(os.path.join(self.work, "persist.txt")) as f:
+            self.assertEqual(f.read(), "kept going\n")
+        c = s.conversation_read(job["id"])
+        self.assertTrue(any(m.get("_nudge") for m in c["messages"]), "the agent should have nudged itself to continue")
+
+    def test_counts_tokens(self):
+        job = self.start("agent test: write agent.txt")
+        self.wait(job)
+        self.assertEqual(job["status"], "done", job)
+        self.assertGreater(job["tokens_out"], 0)
+        self.assertGreaterEqual(job["tokens_in"], 0)
+
+    def test_text_tool_calls_are_parsed(self):
+        # The model writes a tool call as plain text (no tool_calls field); the agent still runs it.
+        job = self.start("agent text tools: write a file")
+        self.wait(job)
+        self.assertEqual(job["status"], "done", job)
+        with open(os.path.join(self.work, "text.txt")) as f:
+            self.assertEqual(f.read(), "from text\n")
+
+    def test_ask_user_pauses_and_resumes(self):
+        # The agent asks a question, waits, and continues once an answer arrives.
+        job = self.start("agent asks: confirm before writing")
+        for _ in range(100):
+            if job["status"] == "waiting":
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["status"], "waiting", job)
+        self.assertTrue(job["question"])
+        job["answer"] = "yes, go ahead"
+        for _ in range(100):
+            if job["status"] in ("done", "stuck", "stopped", "time is up"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["status"], "done", job)
+        self.assertTrue(os.path.exists(os.path.join(self.work, "asked.txt")))
+
+    def test_verifier_sends_work_back(self):
+        # A reviewer that says NO makes the agent keep working; one that says YES lets it finish.
+        job = {"model": QWEN, "num_ctx": 4096, "goal": "do it, rejectme", "summary": ""}
+        ok, reason = s.agent_verify(job, {"messages": [{"role": "assistant", "content": "I claim it is done."}]})
+        self.assertFalse(ok)
+        job["goal"] = "do it properly"
+        ok2, _ = s.agent_verify(job, {"messages": [{"role": "assistant", "content": "Finished."}]})
+        self.assertTrue(ok2)
+
+    def test_sub_agents(self):
+        parent = self.start("agent test: write agent.txt")
+        self.wait(parent)
+        child_info = s.agent_spawn_child(parent, {"goal": "agent test: write agent.txt", "minutes": 5})
+        self.assertIn("Started sub-agent", child_info)
+        self.assertEqual(len(parent["children"]), 1)
+        cid = parent["children"][0]
+        for _ in range(200):
+            if s.AGENTS[cid]["status"] != "running":
+                break
+            time.sleep(0.1)
+        check = s.agent_check_child(parent, {"id": cid})
+        self.assertIn(cid, check)
+        self.assertIn("status=", check)
+
+    def test_apply_patch_tool(self):
+        p = os.path.join(self.work, "p.txt")
+        with open(p, "w") as f:
+            f.write("alpha\nbeta\ngamma\n")
+        out = s.run_tool("apply_patch", {"path": "p.txt", "edits": [
+            {"old_text": "alpha", "new_text": "ALPHA"}, {"old_text": "gamma", "new_text": "GAMMA"}]},
+            folder=self.work, mode="free")
+        self.assertIn("2 edits", out)
+        with open(p) as f:
+            self.assertEqual(f.read(), "ALPHA\nbeta\nGAMMA\n")
+        with self.assertRaises(s.ToolError):      # a missing old_text leaves the file untouched
+            s.run_tool("apply_patch", {"path": "p.txt", "edits": [{"old_text": "nope", "new_text": "x"}]},
+                       folder=self.work, mode="free")
+
+    def test_persisted_and_resumable(self):
+        job = self.start("agent test: write agent.txt")
+        self.wait(job)
+        self.assertTrue(os.path.exists(os.path.join(s.agents_dir(), job["id"] + ".json")))
+        with open(os.path.join(s.agents_dir(), job["id"] + ".json")) as f:
+            saved = json.load(f)
+        self.assertEqual(saved["status"], "done")
+        self.assertEqual(saved["goal"], job["goal"])
+
+    def test_schedule_due_logic(self):
+        now = 1_000_000
+        self.assertTrue(s.schedule_due({"enabled": True, "next_run": now - 1, "every_minutes": 60}, now))
+        self.assertFalse(s.schedule_due({"enabled": True, "next_run": now + 10, "every_minutes": 60}, now))
+        self.assertFalse(s.schedule_due({"enabled": False, "next_run": 0, "every_minutes": 60}, now))
+        self.assertTrue(s.schedule_due({"enabled": True, "next_run": 0, "every_minutes": 0, "last_run": 0}, now))
+        self.assertFalse(s.schedule_due({"enabled": True, "next_run": 0, "every_minutes": 0, "last_run": 5}, now))
+
+    def test_find_files_tool(self):
+        os.makedirs(os.path.join(self.work, "src"))
+        for p in ("a.py", "b.txt", os.path.join("src", "c.py")):
+            with open(os.path.join(self.work, p), "w") as f:
+                f.write("x\n")
+        out = s.run_tool("find_files", {"pattern": "*.py"}, folder=self.work, mode="free")
+        self.assertIn("a.py", out)
+        self.assertIn(os.path.join("src", "c.py"), out)
+        self.assertNotIn("b.txt", out)
+
+    def test_model_routing(self):
+        models = [{"name": "tiny:1b", "caps": ["completion"]},
+                  {"name": "big:27b", "caps": ["completion", "tools"]},
+                  {"name": "mid:8b", "caps": ["completion", "tools"]}]
+        self.assertEqual(s.best_model(models, need_tools=True, prefer="large"), "big:27b")
+        self.assertEqual(s.best_model(models, need_tools=True, prefer="small"), "mid:8b")
+        # auto start resolves to a concrete installed, tool-capable model (the mock's QWEN)
+        job = s.agent_start({"goal": "agent test: write agent.txt", "model": "auto", "minutes": 5,
+                             "folder": self.work, "mode": "free", "tools": self.TOOLS, "system": "t"})
+        self.assertNotEqual(job["model"].lower(), "auto")
+        self.wait(s.AGENTS[job["id"]])
+
+    def test_update_plan_tool(self):
+        tasks = s._normalise_tasks(["step one", {"text": "step two", "done": True}])
+        self.assertEqual(tasks, [{"text": "step one", "done": False}, {"text": "step two", "done": True}])
+        names = [t["function"]["name"] for t in s.AGENT_EXTRA_TOOLS]
+        self.assertIn("update_plan", names)
+        self.assertIn("ask_user", names)
+
+    def test_approval_queue(self):
+        job = s.agent_start({"goal": "agent test: write agent.txt", "model": QWEN, "minutes": 5,
+                             "folder": self.work, "mode": "ask", "tools": self.TOOLS, "system": "t"})
+        job = s.AGENTS[job["id"]]
+        for _ in range(100):
+            if job["status"] == "waiting" and job.get("pending"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["status"], "waiting", job)
+        self.assertEqual(job["pending"]["name"], "write_file")
+        job["approval"] = True
+        for _ in range(150):
+            if job["status"] in ("done", "stuck", "stopped", "time is up"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["status"], "done", job)
+        self.assertTrue(os.path.exists(os.path.join(self.work, "agent.txt")))
+
+    def test_snapshot_diff_and_undo(self):
+        with open(os.path.join(self.work, "keep.txt"), "w") as f:
+            f.write("original\n")
+        job = {"id": "agent-undotest", "folder": self.work}
+        s.agent_snapshot_take(job)
+        # the agent changes the folder
+        with open(os.path.join(self.work, "new.txt"), "w") as f:
+            f.write("added\n")
+        with open(os.path.join(self.work, "keep.txt"), "w") as f:
+            f.write("changed\n")
+        diff = s.agent_diff(job)
+        self.assertIn("new.txt", diff["added"])
+        self.assertIn("keep.txt", diff["changed"])
+        s.agent_restore(job)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "new.txt")))
+        with open(os.path.join(self.work, "keep.txt")) as f:
+            self.assertEqual(f.read(), "original\n")
+
+    def test_plan_and_rolling_summary_helpers(self):
+        job = {"model": QWEN, "num_ctx": 4096, "goal": "do the thing", "summary": ""}
+        # Planning turns a goal into a short checklist.
+        self.assertIn("1.", s.agent_plan(job))
+        # The rolling summary folds older steps into a compact note (effectively unlimited memory).
+        older = [{"role": "assistant", "content": "did step one"}, {"role": "tool", "content": "ok"}]
+        summary = s.agent_summarise(job, older, "")
+        self.assertTrue(summary.strip())
 
     def test_stops_when_stuck(self):
         job = self.start("agent loop forever")
