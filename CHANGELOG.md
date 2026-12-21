@@ -3,6 +3,19 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.11.0 – 21 December 2026
+
+**Semantic search (RAG) over your folder.**
+
+- New **`semantic_search`** tool: finds passages by *meaning*, not just exact
+  words, using a local embedding model through Ollama. It builds an index of the
+  work folder (chunked, cached by file mtime, only changed files re-embedded) and
+  returns the most relevant passages with file and line.
+- The embedding model defaults to `nomic-embed-text` (override with
+  `OPENKATZEAI_EMBED_MODEL`); if it is not installed the tool says exactly how to
+  pull it. The index is stored privately under the state folder, per work folder.
+- Available in chat and to agents, next to the keyword `search_files`.
+
 ## 1.10.0 – 21 December 2026
 
 **Easy setup: the right model for your computer, automatically.**

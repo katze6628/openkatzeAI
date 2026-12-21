@@ -7,7 +7,15 @@ request to /tmp/mock_log.jsonl so tests can check exactly what was sent.
 
 Usage: python3 tests/mock_ollama.py PORT
 """
-import json, sys, time, threading
+import json, re, sys, time, threading
+
+
+def hash_word(word):
+    """A stable hash (Python's hash() is salted per run; this must be deterministic)."""
+    h = 0
+    for ch in word:
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    return h
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 QWEN = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
@@ -90,6 +98,18 @@ class H(BaseHTTPRequestHandler):
         b = self._body()
         with lock: LOG.write(json.dumps({"path": self.path, "body": b}) + "\n"); LOG.flush()
         name = b.get("model")
+        if self.path == "/api/embed":
+            # Deterministic bag-of-words vectors (dim 32): texts that share words get a high cosine.
+            inputs = b.get("input")
+            if isinstance(inputs, str):
+                inputs = [inputs]
+            vecs = []
+            for text in inputs or []:
+                v = [0.0] * 32
+                for word in re.findall(r"[a-z0-9]+", str(text).lower()):
+                    v[hash_word(word) % 32] += 1.0
+                vecs.append(v)
+            return self._send(200, {"embeddings": vecs})
         if self.path == "/api/show":
             m = MODELS.get(name)
             if not m: return self._send(404, {"error": f"model '{name}' not found"})

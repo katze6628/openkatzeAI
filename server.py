@@ -557,6 +557,144 @@ def tool_find_files(base, args):
     return "\n".join(hits) + (f"\n[showing the first {MAX_LISTING}]" if len(hits) >= MAX_LISTING else "")
 
 
+# --- Semantic search (RAG): find text by meaning, using local embeddings from Ollama ----------------
+EMBED_MODEL = os.environ.get("OPENKATZEAI_EMBED_MODEL", "nomic-embed-text")
+RAG_MAX_FILE = 300_000          # bytes; larger files are skipped
+RAG_MAX_CHUNKS = 20_000         # safety cap on how much of a folder is indexed
+RAG_CHUNK = 1500                # characters per chunk
+RAG_OVERLAP = 200               # characters of overlap between chunks
+
+
+def _embed(texts):
+    """Turn text into vectors with the local embedding model. Raises a helpful error if it is missing."""
+    if isinstance(texts, str):
+        texts = [texts]
+    try:
+        r = _ollama("/api/embed", {"model": EMBED_MODEL, "input": texts}, timeout=300)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        if "not found" in detail or "try pulling" in detail:
+            raise ToolError(f"The embedding model '{EMBED_MODEL}' is not installed. Install it with: "
+                            f"ollama pull {EMBED_MODEL}")
+        raise ToolError(f"Embedding failed: {detail[:200]}")
+    if r.get("error"):
+        if "not found" in r["error"] or "try pulling" in r["error"]:
+            raise ToolError(f"The embedding model '{EMBED_MODEL}' is not installed. Install it with: "
+                            f"ollama pull {EMBED_MODEL}")
+        raise ToolError(f"Embedding failed: {r['error']}")
+    vecs = r.get("embeddings") or ([r["embedding"]] if r.get("embedding") else [])
+    if len(vecs) != len(texts):
+        raise ToolError("The embedding model returned an unexpected number of vectors.")
+    return vecs
+
+
+def _chunk_text(text):
+    """Split text into overlapping chunks on line boundaries, each roughly RAG_CHUNK characters."""
+    lines = text.splitlines()
+    out, cur, start = [], [], 1
+    for i, ln in enumerate(lines, 1):
+        cur.append(ln)
+        if sum(len(x) + 1 for x in cur) >= RAG_CHUNK:
+            out.append((start, "\n".join(cur)))
+            keep, klen = [], 0
+            for l2 in reversed(cur):
+                keep.insert(0, l2)
+                klen += len(l2) + 1
+                if klen >= RAG_OVERLAP:
+                    break
+            start, cur = i - len(keep) + 1, keep[:]
+    if cur and "\n".join(cur).strip():
+        out.append((start, "\n".join(cur)))
+    return out
+
+
+def _rag_path(folder):
+    h = hashlib.sha1(os.path.realpath(folder).encode()).hexdigest()[:16]
+    return os.path.join(STATE_DIR, "rag", h + ".json")
+
+
+def rag_update(base, rebuild=False):
+    """Build or refresh the embedding index for the work folder; only changed files are re-embedded."""
+    path = _rag_path(base)
+    idx = {"model": EMBED_MODEL, "files": {}}
+    if not rebuild:
+        try:
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and loaded.get("model") == EMBED_MODEL:
+                idx = loaded
+        except (OSError, ValueError):
+            pass
+    files, seen, total = idx.setdefault("files", {}), set(), 0
+    for dp, dns, fns in os.walk(base):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith(".")]
+        for fn in fns:
+            full = os.path.join(dp, fn)
+            rel = os.path.relpath(full, base)
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            if not st.st_size or st.st_size > RAG_MAX_FILE:
+                continue
+            seen.add(rel)
+            prev = files.get(rel)
+            if prev and prev.get("mtime") == int(st.st_mtime):
+                total += len(prev.get("chunks", []))
+                continue
+            try:
+                with open(full, encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError):
+                files.pop(rel, None)
+                continue
+            files[rel] = {"mtime": int(st.st_mtime), "chunks": [{"start": s, "text": t} for s, t in _chunk_text(text)]}
+            total += len(files[rel]["chunks"])
+            if total > RAG_MAX_CHUNKS:
+                break
+        if total > RAG_MAX_CHUNKS:
+            break
+    for rel in [r for r in files if r not in seen]:
+        files.pop(rel)
+    todo = [c for meta in files.values() for c in meta["chunks"] if "vec" not in c]
+    for i in range(0, len(todo), 64):
+        batch = todo[i:i + 64]
+        for c, v in zip(batch, _embed([c["text"] for c in batch])):
+            c["vec"] = v
+    try:
+        private_dir(os.path.dirname(path))
+        safe_write(path, json.dumps(idx, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+    return idx
+
+
+def _cosine(a, b):
+    s = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    return s / (na * nb) if na and nb else 0.0
+
+
+def tool_semantic_search(base, args):
+    """Search the work folder by meaning (not just keywords), using local embeddings."""
+    query = (args.get("query") or "").strip()
+    if not query:
+        raise ToolError("Give something to search for.")
+    k = max(1, min(int(args.get("k") or 5), 20))
+    idx = rag_update(base, rebuild=bool(args.get("rebuild")))
+    qv = _embed([query])[0]
+    scored = []
+    for rel, meta in idx.get("files", {}).items():
+        for c in meta.get("chunks", []):
+            if "vec" in c:
+                scored.append((_cosine(qv, c["vec"]), rel, c["start"], c["text"]))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    if not scored:
+        return "Nothing to search: no readable text files are indexed in the folder yet."
+    return "\n\n".join(f"{rel}:{start} (score {sc:.2f})\n{txt[:600]}" for sc, rel, start, txt in scored[:k])
+
+
 def tool_search_files(base, args):
     pattern = (args.get("pattern") or "").strip()
     if not pattern:
@@ -1336,6 +1474,7 @@ TOOLS = {
     "read_file": tool_read_file,
     "search_files": tool_search_files,
     "find_files": tool_find_files,
+    "semantic_search": tool_semantic_search,
     "write_file": tool_write_file,
     "edit_file": tool_edit_file,
     "apply_patch": tool_apply_patch,
@@ -1344,8 +1483,8 @@ TOOLS = {
     "fetch_url": tool_fetch_url,
     "save_memory": tool_save_memory,
 }
-FOLDER_TOOLS = {"list_files", "read_file", "search_files", "find_files", "write_file", "edit_file",
-                "apply_patch", "run_command"}
+FOLDER_TOOLS = {"list_files", "read_file", "search_files", "find_files", "semantic_search", "write_file",
+                "edit_file", "apply_patch", "run_command"}
 
 
 # ---------------------------------------------------------------------------

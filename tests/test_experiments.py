@@ -406,6 +406,17 @@ class BackgroundAgents(Base):
         with open(os.path.join(self.work, "keep.txt")) as f:
             self.assertEqual(f.read(), "original\n")
 
+    def test_semantic_search(self):
+        with open(os.path.join(self.work, "fruit.md"), "w") as f:
+            f.write("The apple is a sweet red fruit that grows on trees.\n")
+        with open(os.path.join(self.work, "cars.md"), "w") as f:
+            f.write("A diesel engine powers the heavy truck on the motorway.\n")
+        out = s.run_tool("semantic_search", {"query": "apple fruit"}, folder=self.work, mode="free")
+        self.assertIn("fruit.md", out.split("\n\n")[0])      # the fruit file is the top hit, by meaning
+        # Second call reuses the cached index (unchanged files are not re-embedded).
+        out2 = s.run_tool("semantic_search", {"query": "truck engine"}, folder=self.work, mode="free")
+        self.assertIn("cars.md", out2.split("\n\n")[0])
+
     def test_model_recommendation(self):
         small = s.recommend_model({"ram": 8 * 10**9, "vram": 0, "gpu": None})
         self.assertEqual(small["recommended"]["model"], "llama3.2:3b")
