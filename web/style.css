@@ -243,5 +243,8 @@ details.section[open] > summary::before{content:"▾"}
 .exprow small{display:block;color:var(--muted);margin-top:4px}
 .expextra{margin-top:6px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .expextra .bk{width:100%}
+.agentplan{font-size:13px;line-height:1.5;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:6px 8px;white-space:pre-wrap}
+.agentask{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:6px 8px;font-size:13px}
+.agentask .agentans{flex:1;min-width:140px}
 .riskok{font-weight:600;margin-top:6px}
 #agentGoal{min-height:90px}

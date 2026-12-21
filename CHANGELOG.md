@@ -3,6 +3,19 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.9.0 – 21 December 2026
+
+**The agent controls, in the interface.** The new agent capabilities now have
+buttons in Settings → Experimental → Background agents:
+
+- Each agent shows its **checklist/plan**, **token use**, and live status.
+- **Answer** an agent that is waiting on an `ask_user` question, right there.
+- **Approve / Deny** a risky action an agent queued in *ask* mode.
+- **Undo** an agent's file changes after it finishes (with a count of what changed).
+- Start dialog: **pick the best model automatically** (`auto`) and **repeat
+  every N minutes** to save a recurring agent.
+- A **recurring agents** list, with delete.
+
 ## 1.8.0 – 21 December 2026
 
 **More control over autonomous agents, and smarter defaults.**

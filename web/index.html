@@ -132,6 +132,13 @@
       <input type="number" id="agentTime" min="1" value="1" style="width:90px">
       <select id="agentUnit"><option value="1">minutes</option><option value="60" selected>hours</option><option value="1440">days</option></select>
     </div>
+    <label class="field" style="margin-top:10px;flex-direction:row;align-items:center;gap:8px">
+      <input type="checkbox" id="agentAuto" style="width:auto"><span>Pick the best installed model automatically</span></label>
+    <div class="row2" style="margin-top:6px">
+      <span>Repeat every</span>
+      <input type="number" id="agentEvery" min="0" value="0" style="width:90px">
+      <span class="explain">minutes (0 = run once)</span>
+    </div>
     <div class="row2" style="margin-top:14px;justify-content:flex-end">
       <button class="btn" data-close>Cancel</button>
       <button class="btn danger" id="agentStart">Start the agent</button>

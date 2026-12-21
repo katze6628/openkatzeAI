@@ -1925,8 +1925,10 @@ const RISKS = {
     risks: ["Nobody watches: it does not ask for permission, whatever the mode.", "A wrong interpretation can pile up over many steps.",
             "It uses the experiments that are on (browser, root, ...) with the same rights."]},
 };
+let schedules = [];
 async function loadExperiments(){
   try{ exp = (await (await api("/app/experiments")).json()); }catch{}
+  if(expOn("agent")){ try{ schedules = (await (await api("/app/schedules")).json()).schedules || []; }catch{} }
   drawExperiments(); drawChips();
 }
 function drawExperiments(){
@@ -1965,14 +1967,72 @@ function drawExperiments(){
       if(b) b.onclick = () => rootAction(b.dataset.a);
     }
     if(key === "agent" && expOn(key)){
-      extra.innerHTML = (exp.agents || []).length ? exp.agents.slice().reverse().map(a => `<div class="bk"><span>${esc(a.goal.slice(0, 70))} · <b>${esc(a.status)}</b> · ${a.steps} steps${a.status === "running" ? " · until " + new Date(a.deadline * 1000).toLocaleString("en-GB", {hour: "2-digit", minute: "2-digit", day: "numeric", month: "short"}) : ""}</span>`
-        + (a.status === "running" ? `<button class="btn" data-id="${esc(a.id)}">Stop</button>` : `<button class="btn" data-open="${esc(a.id)}">Open</button>`) + `</div>`).join("")
-        : `<span class="explain">Switch on the <b>Agent</b> chip at the top, type a goal and send it.</span>`;
-      extra.querySelectorAll("[data-id]").forEach(b => b.onclick = async () => { await api(`/app/agents/${b.dataset.id}/stop`, {method: "POST"}).catch(e => toast(e.message)); loadExperiments(); });
-      extra.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { $("#settingsDialog").close(); openChat(b.dataset.open); });
+      extra.innerHTML = (agentCardsHtml() + schedulesHtml())
+        || `<span class="explain">Switch on the <b>Agent</b> chip at the top, type a goal and send it.</span>`;
+      bindAgentHandlers(extra);
     }
     list.appendChild(row);
   }
+}
+/* Rich agent cards: plan/checklist, tokens, a question to answer, an action to approve, and undo. */
+function agentCardsHtml(){
+  const running = new Set(["running", "waiting", "planned"]);
+  return (exp.agents || []).slice().reverse().map(a => {
+    const tok = a.tokens_out ? ` · ${((a.tokens_in || 0) + (a.tokens_out || 0)).toLocaleString()} tok` : "";
+    const until = a.status === "running" ? " · until " + new Date(a.deadline * 1000).toLocaleString("en-GB",
+      {hour: "2-digit", minute: "2-digit", day: "numeric", month: "short"}) : "";
+    let body = "";
+    if(Array.isArray(a.tasks) && a.tasks.length){
+      body += `<div class="agentplan">` + a.tasks.map(t => `<div>${t.done ? "✓" : "▢"} ${esc(t.text)}</div>`).join("") + `</div>`;
+    } else if(a.plan){
+      body += `<div class="agentplan explain">${esc(a.plan.slice(0, 300))}</div>`;
+    }
+    if(a.status === "waiting" && a.question){
+      body += `<div class="agentask"><span>${esc(a.question)}</span>`
+        + `<input class="agentans" data-ans="${esc(a.id)}" placeholder="Your answer…">`
+        + `<button class="btn" data-sendans="${esc(a.id)}">Send</button></div>`;
+    }
+    if(a.status === "waiting" && a.pending){
+      body += `<div class="agentask"><span>Wants to run: <code>${esc(a.pending.name)}</code></span>`
+        + `<button class="btn" data-approve="${esc(a.id)}">Approve</button>`
+        + `<button class="btn danger" data-deny="${esc(a.id)}">Deny</button></div>`;
+    }
+    const ch = a.changes || {};
+    const nch = (ch.added || []).length + (ch.changed || []).length + (ch.removed || []).length;
+    let btns = running.has(a.status) ? `<button class="btn" data-id="${esc(a.id)}">Stop</button>`
+      : `<button class="btn" data-open="${esc(a.id)}">Open</button>`;
+    if(!running.has(a.status) && nch) btns += `<button class="btn" data-undo="${esc(a.id)}">Undo (${nch})</button>`;
+    return `<div class="bk" style="flex-direction:column;align-items:stretch;gap:6px">`
+      + `<div style="display:flex;justify-content:space-between;gap:8px;align-items:center">`
+      + `<span>${esc(a.goal.slice(0, 70))} · <b>${esc(a.status)}</b> · ${a.steps} steps${tok}${until}</span>`
+      + `<span style="white-space:nowrap">${btns}</span></div>${body}</div>`;
+  }).join("");
+}
+function schedulesHtml(){
+  if(!schedules.length) return "";
+  return `<div class="explain" style="margin-top:10px">Recurring agents</div>` + schedules.map(sc =>
+    `<div class="bk"><span>${esc((sc.goal || "").slice(0, 60))} · every ${sc.every_minutes || 0} min</span>`
+    + `<button class="btn" data-sched="${esc(sc.id)}">Delete</button></div>`).join("");
+}
+function bindAgentHandlers(extra){
+  extra.querySelectorAll("[data-id]").forEach(b => b.onclick = async () => { await api(`/app/agents/${b.dataset.id}/stop`, {method: "POST"}).catch(e => toast(e.message)); loadExperiments(); });
+  extra.querySelectorAll("[data-open]").forEach(b => b.onclick = () => { $("#settingsDialog").close(); openChat(b.dataset.open); });
+  extra.querySelectorAll("[data-sendans]").forEach(b => b.onclick = async () => {
+    const inp = extra.querySelector(`[data-ans="${CSS.escape(b.dataset.sendans)}"]`);
+    const answer = inp ? inp.value.trim() : "";
+    if(!answer){ toast("Type an answer first."); return; }
+    await api(`/app/agents/${b.dataset.sendans}/answer`, {method: "POST", body: JSON.stringify({answer})}).catch(e => toast(e.message));
+    loadExperiments();
+  });
+  extra.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => { await api(`/app/agents/${b.dataset.approve}/approve`, {method: "POST", body: JSON.stringify({approve: true})}).catch(e => toast(e.message)); loadExperiments(); });
+  extra.querySelectorAll("[data-deny]").forEach(b => b.onclick = async () => { await api(`/app/agents/${b.dataset.deny}/approve`, {method: "POST", body: JSON.stringify({approve: false})}).catch(e => toast(e.message)); loadExperiments(); });
+  extra.querySelectorAll("[data-undo]").forEach(b => b.onclick = async () => {
+    if(!confirm("Undo all file changes this agent made, back to how the folder was before it ran?")) return;
+    try{ const j = await (await api(`/app/agents/${b.dataset.undo}/undo`, {method: "POST"})).json();
+      const u = j.undone || {}; toast(`Undone: ${(u.added || []).length} added, ${(u.changed || []).length} changed, ${(u.removed || []).length} removed back.`, 7000);
+    }catch(e){ toast(e.message); }
+  });
+  extra.querySelectorAll("[data-sched]").forEach(b => b.onclick = async () => { await api(`/app/schedules/${b.dataset.sched}/delete`, {method: "POST"}).catch(e => toast(e.message)); loadExperiments(); });
 }
 function openRisk(key){
   $("#riskTitle").textContent = "Switch on: " + exp.names[key] + "?";
@@ -2036,14 +2096,27 @@ $("#agentStart").onclick = async () => {
   const goal = $("#agentGoal").value.trim();
   const minutes = Math.round(Number($("#agentTime").value) * Number($("#agentUnit").value));
   if(!goal || !(minutes >= 1)){ toast("Give a goal and a time limit."); return; }
-  const model = settings.model;
-  await getInfo(model);
-  const withTools = can(model, "tools");
+  const auto = $("#agentAuto") && $("#agentAuto").checked;
+  const every = Math.max(0, Math.round(Number($("#agentEvery") && $("#agentEvery").value) || 0));
+  const model = auto ? "auto" : settings.model;
+  const infoModel = settings.model;                 // the system prompt/ctx are model-independent enough
+  await getInfo(infoModel);
+  const withTools = auto ? true : can(infoModel, "tools");
+  const payload = {goal, model, minutes,
+    folder: settings.folder, mode: settings.mode, commandNetwork: !!settings.commandNetwork, searxng: settings.searxng,
+    num_ctx: numCtx(infoModel), think: can(infoModel, "thinking") && thinkOn(infoModel),
+    system: systemPrompt(withTools, infoModel), tools: withTools ? toolList() : []};
   try{
-    const job = await (await api("/app/agents", {method: "POST", body: JSON.stringify({goal, model, minutes,
-      folder: settings.folder, mode: settings.mode, commandNetwork: !!settings.commandNetwork, searxng: settings.searxng,
-      num_ctx: numCtx(model), think: can(model, "thinking") && thinkOn(model),
-      system: systemPrompt(withTools, model), tools: withTools ? toolList() : []})})).json();
+    if(every >= 5){
+      payload.every_minutes = every;
+      await api("/app/schedules", {method: "POST", body: JSON.stringify(payload)});
+      $("#agentDialog").close(); agentMode = false; drawExperiments();
+      toast(`Recurring agent saved: runs every ${every} minute(s).`, 8000);
+      await loadExperiments();
+      return;
+    }
+    if(every > 0 && every < 5){ toast("The shortest repeat interval is 5 minutes."); return; }
+    const job = await (await api("/app/agents", {method: "POST", body: JSON.stringify(payload)})).json();
     $("#agentDialog").close();
     $("#input").value = ""; autosize();
     agentMode = false; drawExperiments();
@@ -2053,8 +2126,8 @@ $("#agentStart").onclick = async () => {
   }catch(e){ toast("Could not start the agent: " + e.message); }
 };
 setInterval(async () => {
-  // While an agent runs: keep its list and an open agent conversation up to date.
-  if(!TOKEN || !(exp.agents || []).some(a => a.status === "running")) return;
+  // While an agent runs or waits for you: keep its list and an open agent conversation up to date.
+  if(!TOKEN || !(exp.agents || []).some(a => a.status === "running" || a.status === "waiting")) return;
   await loadExperiments(); await loadIndex();
   if(current && current.agent && !busy){
     try{ const c = await (await api("/app/conversation/" + encodeURIComponent(current.id))).json(); if(c.messages.length !== current.messages.length){ current = c; drawAll(); scrollDown(true); } }catch{}
