@@ -2675,6 +2675,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, app_version())
         if url.path == "/app/gpu":
             return self._json(200, {"gpu": gpu_memory()})
+        if url.path == "/app/recommend":
+            return self._json(200, recommend_model())
         if url.path == "/app/backups":
             return self._json(200, {"backups": auto_backups()})
         if url.path == "/app/browse":
@@ -3360,6 +3362,50 @@ def gpu_memory():
     return None
 
 
+# Models to recommend by how much memory the computer has, smallest first. All are tool-capable.
+MODEL_TIERS = [
+    (0,  "llama3.2:3b",  "Llama 3.2 3B", "Runs on almost any computer; basic quality. ~3 GB."),
+    (7,  "qwen2.5:7b",   "Qwen2.5 7B",   "Solid all-rounder with tools. ~5 GB."),
+    (11, "qwen2.5:14b",  "Qwen2.5 14B",  "Noticeably stronger. ~9 GB."),
+    (18, "qwen2.5:32b",  "Qwen2.5 32B",  "Very strong. ~20 GB."),
+    (22, "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M", "Qwen3 27B (uncensored)",
+         "The OpenKatzeAI default, uncensored. ~16.6 GB; best on ~24 GB of video memory."),
+]
+
+
+def total_ram():
+    """Total system memory in bytes, from the kernel; 0 if unknown."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def recommend_model(hw=None):
+    """Pick a model that fits the computer. On a graphics card, go by its memory; otherwise by RAM
+    (leaving room for the system). Returns the choice, the options and what hardware was found."""
+    if hw is None:
+        g = gpu_memory()
+        hw = {"ram": total_ram(), "vram": (g or {}).get("total") or 0, "gpu": (g or {}).get("source")}
+    vram_gb, ram_gb = hw["vram"] / 1e9, hw["ram"] / 1e9
+    budget = vram_gb if vram_gb >= 4 else ram_gb * 0.7
+    chosen = MODEL_TIERS[0]
+    for tier in MODEL_TIERS:
+        if budget >= tier[0]:
+            chosen = tier
+    return {
+        "hardware": {"ram_gb": round(ram_gb, 1), "vram_gb": round(vram_gb, 1),
+                     "gpu": hw.get("gpu"), "budget_gb": round(budget, 1)},
+        "recommended": {"model": chosen[1], "label": chosen[2], "note": chosen[3]},
+        "options": [{"min_gb": t[0], "model": t[1], "label": t[2], "note": t[3],
+                     "recommended": t[1] == chosen[1]} for t in MODEL_TIERS],
+    }
+
+
 def unload_models():
     """Takes every loaded model out of the graphics card's memory (Ollama itself keeps running)."""
     names = []
@@ -3383,6 +3429,12 @@ def main():
     if "--check" in sys.argv:
         model = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv[:-1] else ""
         sys.exit(self_check(quick="--quick" in sys.argv, full="--full" in sys.argv, model=model))
+    if "--recommend-model" in sys.argv:                  # used by install.sh to choose a fitting model
+        print(recommend_model()["recommended"]["model"])
+        return
+    if "--recommend" in sys.argv:
+        print(json.dumps(recommend_model(), indent=2))
+        return
     url = f"http://127.0.0.1:{PORT}"
     try:
         server = ThreadingHTTPServer((HOST, PORT), Handler)

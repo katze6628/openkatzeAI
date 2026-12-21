@@ -406,6 +406,14 @@ class BackgroundAgents(Base):
         with open(os.path.join(self.work, "keep.txt")) as f:
             self.assertEqual(f.read(), "original\n")
 
+    def test_model_recommendation(self):
+        small = s.recommend_model({"ram": 8 * 10**9, "vram": 0, "gpu": None})
+        self.assertEqual(small["recommended"]["model"], "llama3.2:3b")
+        big = s.recommend_model({"ram": 64 * 10**9, "vram": 24 * 10**9, "gpu": "amdgpu"})
+        self.assertIn("27B", big["recommended"]["label"])
+        self.assertTrue(any(o["recommended"] for o in big["options"]))
+        self.assertEqual(len([o for o in big["options"] if o["recommended"]]), 1)
+
     def test_plan_and_rolling_summary_helpers(self):
         job = {"model": QWEN, "num_ctx": 4096, "goal": "do the thing", "summary": ""}
         # Planning turns a goal into a short checklist.

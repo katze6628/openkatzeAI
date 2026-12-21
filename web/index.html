@@ -121,6 +121,23 @@
 </dialog>
 
 <!-- Start a background agent -->
+<dialog id="wizardDialog">
+  <div class="dhead"><h2>Welcome — choose your model</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <p class="explain" id="wizHw">Looking at your computer…</p>
+    <label class="field"><span>Model</span></label>
+    <select id="wizModel" style="width:100%"></select>
+    <p class="explain" id="wizNote" style="margin-top:6px"></p>
+    <div id="wizStatus" hidden>
+      <div class="bar"><div id="wizBar"></div></div>
+      <div class="explain" id="wizText" style="margin-top:4px"></div>
+    </div>
+    <div class="row2" style="margin-top:14px;justify-content:flex-end">
+      <button class="btn" data-close id="wizSkip">Skip for now</button>
+      <button class="btn danger" id="wizGo">Download &amp; use</button>
+    </div>
+  </div>
+</dialog>
 <dialog id="agentDialog">
   <div class="dhead"><h2>Start a background agent</h2><button data-close>×</button></div>
   <div class="dbody">

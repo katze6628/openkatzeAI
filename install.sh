@@ -4,7 +4,9 @@
 set -e
 cd "$(dirname "$0")"
 DIR="$(pwd)"
-MODEL="hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
+DEFAULT_MODEL="hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M"
+# The model is chosen to fit this computer's memory just before the download (step 5).
+# Force a specific one with:  OPENKATZEAI_MODEL="qwen2.5:7b" bash install.sh
 
 if [ "$(uname -s)" != "Linux" ]; then
   echo "OpenKatzeAI only supports Linux."
@@ -104,9 +106,15 @@ if ! curl -s http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
   sleep 3
 fi
 
-# 5. Download the default model (16.6 GB)
-echo "[5/7] Downloading the model: $MODEL"
-echo "      This is 16.6 GB and can take a while. You may stop and run the script again: it continues where it was."
+# 5. Choose a model that fits this computer, then download it
+MODEL="${OPENKATZEAI_MODEL:-}"
+if [ -z "$MODEL" ]; then
+  MODEL="$(python3 "$DIR/server.py" --recommend-model 2>/dev/null || true)"
+fi
+[ -z "$MODEL" ] && MODEL="$DEFAULT_MODEL"
+echo "[5/7] Chosen model for this computer: $MODEL"
+echo "      Downloading it; this can take a while. You may stop and run the script again: it continues where it was."
+echo "      (A different model can be picked later in OpenKatzeAI, or set OPENKATZEAI_MODEL to override.)"
 ollama pull "$MODEL"
 
 # 6. Shortcut in the applications menu and on the desktop

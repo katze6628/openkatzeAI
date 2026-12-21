@@ -1783,6 +1783,54 @@ function pullStatus(s){
 $("#pullBtn").onclick = download;
 $("#pullCancel").onclick = () => { if(pullAborter) pullAborter.abort(); else $("#pullStatus").hidden = true; };
 $("#pullName").onkeydown = e => { if(e.key === "Enter") download(); };
+
+/* First-start wizard: detect the computer's memory, recommend a fitting model, download it with progress. */
+let wizAborter = null;
+async function openWizard(){
+  const sel = $("#wizModel");
+  $("#wizHw").textContent = "Looking at your computer…"; $("#wizStatus").hidden = true;
+  $("#wizBar").style.width = "0"; $("#wizText").textContent = ""; sel.innerHTML = "";
+  $("#wizardDialog").showModal();
+  try{
+    const rec = await (await api("/app/recommend")).json();
+    const hw = rec.hardware || {};
+    $("#wizHw").textContent = hw.vram_gb >= 1
+      ? `Found a graphics card with ${hw.vram_gb} GB video memory. Recommended model is pre-selected.`
+      : `No usable graphics card found; using ${hw.ram_gb} GB system memory (the model runs on the processor, which is slower). Recommended model is pre-selected.`;
+    (rec.options || []).forEach(o => {
+      const opt = document.createElement("option");
+      opt.value = o.model; opt.textContent = o.label + (o.recommended ? " — recommended" : "");
+      opt.dataset.note = o.note; if(o.recommended) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    $("#wizNote").textContent = sel.selectedOptions[0] ? sel.selectedOptions[0].dataset.note : "";
+  }catch(e){ $("#wizHw").textContent = "Could not detect the hardware: " + e.message; }
+}
+$("#wizModel").onchange = () => { const o = $("#wizModel").selectedOptions[0]; $("#wizNote").textContent = o ? o.dataset.note : ""; };
+$("#wizGo").onclick = async () => {
+  const name = $("#wizModel").value;
+  if(!name || wizAborter) return;
+  if(settings.offline){ toast("Offline mode is on. Switch it off in Settings to download a model."); return; }
+  $("#wizGo").disabled = true; wizAborter = new AbortController();
+  $("#wizStatus").hidden = false; $("#wizBar").style.width = "0"; $("#wizText").textContent = "Connecting…";
+  try{
+    const r = await api("/api/pull", {method: "POST", body: JSON.stringify({model: name, stream: true}), signal: wizAborter.signal});
+    for await (const d of lines(r)){
+      if(d.error) throw new Error(d.error);
+      if(d.total && d.completed){
+        const pct = d.completed / d.total * 100;
+        $("#wizBar").style.width = pct + "%";
+        $("#wizText").textContent = `Downloading ${shortName(name)}… ${gb(d.completed)} of ${gb(d.total)} (${pct.toFixed(0)}%)`;
+      } else if(d.status){ $("#wizText").textContent = pullStatus(d.status); }
+    }
+    await loadModels(); selectModel(name);
+    $("#wizBar").style.width = "100%"; $("#wizText").textContent = `Done! ${shortName(name)} is ready.`;
+    setTimeout(() => $("#wizardDialog").close(), 900);
+  }catch(e){
+    $("#wizText").textContent = e.name === "AbortError" ? "Download cancelled." : "Failed: " + e.message + (/(dial|lookup|connect|network)/i.test(e.message) ? " (is there internet?)" : "");
+  }finally{ $("#wizGo").disabled = false; wizAborter = null; }
+};
+$("#wizSkip").onclick = () => { if(wizAborter) wizAborter.abort(); };
 $("#optLang").onchange = e => { settings.lang = e.target.value; saveSettings(); };
 $("#optCmdNet").onchange = e => { settings.commandNetwork = e.target.checked; saveSettings(); };
 $("#optCtx").onchange = e => { settings.ctx = Number(e.target.value); saveSettings(); drawMeter(); loaded = []; preload(settings.model); };
@@ -2336,7 +2384,7 @@ document.addEventListener("keydown", e => {
   await refreshLoaded();
   showWhatIsNew();
   loadExperiments();
-  if(!models.length && !status.text().startsWith("Error:")) openSettings("secDownload");
+  if(!models.length && !status.text().startsWith("Error:")) openWizard();
   else warmUp();     // so the first answer does not have to wait for loading
   $("#input").focus();
 })();

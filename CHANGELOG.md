@@ -3,6 +3,20 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.10.0 – 21 December 2026
+
+**Easy setup: the right model for your computer, automatically.**
+
+- **First-start wizard.** On the first run (no model yet), OpenKatzeAI looks at
+  your graphics card / memory and recommends a model that fits, with the other
+  options one dropdown away, and downloads it with a progress bar — no more
+  guessing which model to pick.
+- **The installer chooses the model too.** `install.sh` now picks a fitting
+  model for your hardware instead of always pulling the 16.6 GB default
+  (override with `OPENKATZEAI_MODEL=…`).
+- **New:** `/app/recommend` and `server.py --recommend-model` expose the same
+  hardware-based recommendation (RAM and video memory → a model tier).
+
 ## 1.9.0 – 21 December 2026
 
 **The agent controls, in the interface.** The new agent capabilities now have
