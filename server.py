@@ -1144,7 +1144,7 @@ def tool_search_docs(_base, args):
 
 
 # --- Image generation: talk to a Stable-Diffusion server the user runs locally (never a cloud service) --------
-IMAGE_DEFAULTS = {"enabled": False, "endpoint": "http://127.0.0.1:7860", "api": "a1111",
+IMAGE_DEFAULTS = {"enabled": False, "manage": False, "endpoint": "http://127.0.0.1:7860", "api": "a1111",
                   "steps": 25, "width": 512, "height": 512, "negative": "", "sampler": "", "model": ""}
 
 
@@ -1203,6 +1203,22 @@ def _image_endpoint(cfg):
     return url
 
 
+def _image_target(cfg):
+    """Return (base_url, api_style). In managed mode OpenKatzeAI runs the server itself (like SearXNG)."""
+    if cfg.get("manage"):
+        if not LocalImage.installed():
+            raise ToolError("The built-in image server isn't installed yet. In the OpenKatzeAI folder run:  "
+                            "bash install-image.sh   — or turn off \"Run an image server for me\" and point to "
+                            "your own server.")
+        LocalImage.start()
+        if not LocalImage.wait_ready():
+            raise ToolError("The local image server is still starting (the first start downloads PyTorch and a "
+                            "model and can take several minutes, and it needs a model installed). Check its log at "
+                            + os.path.join(STATE_DIR, "image.log") + " and try again.")
+        return LocalImage.URL, "a1111"
+    return _image_endpoint(cfg), cfg["api"]
+
+
 def _image_post(url, payload, timeout=300):
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "Accept": "application/json"})
@@ -1212,13 +1228,13 @@ def _image_post(url, payload, timeout=300):
 
 def image_probe():
     cfg = image_config_load()
-    url = _image_endpoint(cfg)
-    path = "/sdapi/v1/sd-models" if cfg["api"] == "a1111" else "/v1/models"
+    url, api = _image_target(cfg)
+    path = "/sdapi/v1/sd-models" if api == "a1111" else "/v1/models"
     try:
         req = urllib.request.Request(url + path, headers={"Accept": "application/json"})
         with _opener.open(req, timeout=10) as r:
             data = json.loads(r.read().decode("utf-8", "replace"))
-        if cfg["api"] == "a1111" and isinstance(data, list):
+        if api == "a1111" and isinstance(data, list):
             names = [m.get("model_name") or m.get("title") for m in data][:50]
         else:
             names = [m.get("id") for m in (data.get("data") or [])][:50]
@@ -1240,13 +1256,13 @@ def image_generate(prompt, opts=None):
     prompt = (prompt or "").strip()
     if not prompt:
         raise ToolError("Give a prompt describing the image.")
-    url = _image_endpoint(cfg)
+    url, api = _image_target(cfg)
     n = max(1, min(int(opts.get("n") or 1), 4))
     width = max(64, min(int(opts.get("width") or cfg["width"]), 2048))
     height = max(64, min(int(opts.get("height") or cfg["height"]), 2048))
     steps = max(1, min(int(opts.get("steps") or cfg["steps"]), 150))
     negative = str(opts.get("negative") or cfg.get("negative") or "")
-    if cfg["api"] == "a1111":
+    if api == "a1111":
         body = {"prompt": prompt, "negative_prompt": negative, "steps": steps,
                 "width": width, "height": height, "n_iter": n, "batch_size": 1}
         if cfg.get("sampler"):
@@ -1864,6 +1880,72 @@ class LocalSearch:
     @classmethod
     def url(cls):
         return cls.URL if cls.installed() else ""
+
+
+class LocalImage:
+    """A Stable-Diffusion WebUI (Forge / AUTOMATIC1111) that install-image.sh put in
+    ~/.local/share/openkatzeai/image. Started together with OpenKatzeAI only when image generation is set to be
+    managed, because it is heavy (PyTorch plus a model, and it uses the GPU) — unlike SearXNG it is opt-in."""
+    DIR = os.path.join(DATA_DIR, "image")
+    PORT = int(os.environ.get("OPENKATZEAI_IMAGE_PORT", "7861"))
+    URL = f"http://127.0.0.1:{PORT}"
+    proc = None
+
+    @classmethod
+    def script(cls):
+        return os.path.join(cls.DIR, "webui.sh")
+
+    @classmethod
+    def installed(cls):
+        return os.path.exists(cls.script())
+
+    @classmethod
+    def reachable(cls, timeout=1.5):
+        try:
+            with urllib.request.urlopen(cls.URL + "/sdapi/v1/sd-models", timeout=timeout) as r:
+                return r.status == 200
+        except (urllib.error.URLError, OSError, ValueError):
+            return False
+
+    @classmethod
+    def start(cls):
+        if not cls.installed() or cls.reachable() or (cls.proc and cls.proc.poll() is None):
+            return
+        os.makedirs(STATE_DIR, exist_ok=True)
+        path = os.path.join(STATE_DIR, "image.log")
+        if os.path.exists(path) and os.path.getsize(path) > 5_000_000:
+            os.replace(path, path + ".1")
+        log = open(path, "ab")
+        args = ["bash", cls.script(), "--api", "--nowebui", "--skip-torch-cuda-test", "--port", str(cls.PORT)]
+        try:
+            cls.proc = subprocess.Popen(args, cwd=cls.DIR, env=dict(os.environ), stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            print(f"Could not start the local image server: {e}")
+
+    @classmethod
+    def stop(cls):
+        p, cls.proc = cls.proc, None
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+                p.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    @classmethod
+    def wait_ready(cls, seconds=180):
+        end = time.time() + seconds
+        while time.time() < end:
+            if cls.reachable():
+                return True
+            if cls.proc and cls.proc.poll() is not None:     # the process exited before answering
+                return False
+            time.sleep(2)
+        return cls.reachable()
 
 
 def search_searxng(query, address):
@@ -3969,7 +4051,8 @@ class Handler(SimpleHTTPRequestHandler):
             folder = urllib.parse.parse_qs(url.query).get("folder", [""])[0]
             return self._json(200, {"changes": changes_list(folder or None)})
         if url.path == "/app/image":
-            return self._json(200, image_config_load())
+            return self._json(200, dict(image_config_load(), managed_installed=LocalImage.installed(),
+                                        managed_running=LocalImage.reachable()))
         if url.path == "/app/image/view":
             iid = urllib.parse.parse_qs(url.query).get("id", [""])[0]
             blob = image_bytes(iid)
@@ -4118,7 +4201,13 @@ class Handler(SimpleHTTPRequestHandler):
                 req = {}
             action = str(req.get("action") or "")
             if action == "config":
-                return self._json(200, image_config_save(req.get("config") or {}))
+                cfg = image_config_save(req.get("config") or {})
+                if cfg.get("manage") and LocalImage.installed():
+                    threading.Thread(target=LocalImage.start, daemon=True).start()
+                elif not cfg.get("manage"):
+                    LocalImage.stop()
+                return self._json(200, dict(cfg, managed_installed=LocalImage.installed(),
+                                            managed_running=LocalImage.reachable()))
             if action == "probe":
                 return self._json(200, image_probe())
             if action == "generate":
@@ -4516,7 +4605,8 @@ def self_check(quick=False, full=False, model=""):
                              "Anyone on your network can use your models. Run install.sh again, or set "
                              "OLLAMA_HOST=127.0.0.1:11434 with: sudo systemctl edit ollama"),
                             (PORT, "OpenKatzeAI", "Do not change HOST in server.py; restart with ./start.sh --restart"),
-                            (LocalSearch.PORT, "Your search engine (SearXNG)", "Run: bash install-search.sh  (it writes bind_address 127.0.0.1)")):
+                            (LocalSearch.PORT, "Your search engine (SearXNG)", "Run: bash install-search.sh  (it writes bind_address 127.0.0.1)"),
+                            (LocalImage.PORT, "Your image server", "It is started with --port on 127.0.0.1; do not add --listen when running it yourself.")):
         addresses = listening_addresses(port)
         if not addresses:
             continue
@@ -4878,6 +4968,9 @@ def main():
     LocalSearch.start()
     if LocalSearch.installed():
         print(f"Local search engine (SearXNG): {LocalSearch.URL}")
+    if image_config_load().get("manage") and LocalImage.installed():
+        LocalImage.start()
+        print(f"Local image server: {LocalImage.URL}")
     print("Keep this window open. Press Ctrl+C to stop." if sys.stdout.isatty() else "Running in the background.")
     if "--no-browser" not in sys.argv:
         webbrowser.open(launch)
@@ -4889,6 +4982,7 @@ def main():
         print("\nStopped.")
         stop_commands()
         LocalSearch.stop()
+        LocalImage.stop()
         root_forget()
         if _browser.get("b"):
             _browser["b"].stop()

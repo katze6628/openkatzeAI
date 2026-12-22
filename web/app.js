@@ -2498,6 +2498,7 @@ drawDocs();
 function drawImage(){
   if(!$("#imgEnabled")) return;
   $("#imgEnabled").checked = !!imageCfg.enabled;
+  $("#imgManage").checked = !!imageCfg.manage;
   $("#imgEndpoint").value = imageCfg.endpoint || "http://127.0.0.1:7860";
   $("#imgApi").value = imageCfg.api || "a1111";
   $("#imgSteps").value = imageCfg.steps || 25;
@@ -2505,16 +2506,24 @@ function drawImage(){
   $("#imgH").value = imageCfg.height || 512;
   $("#imgNegative").value = imageCfg.negative || "";
   $("#imgModel").value = imageCfg.model || "";
+  $("#imgEndpointRow").style.display = imageCfg.manage ? "none" : "";
+  const st = $("#imgManageStatus");
+  if(imageCfg.manage){
+    st.textContent = !imageCfg.managed_installed
+      ? "Not installed yet — in the OpenKatzeAI folder run:  bash install-image.sh  (then restart OpenKatzeAI)."
+      : imageCfg.managed_running ? "Installed and running." : "Installed. It starts with OpenKatzeAI; the first image can take a few minutes while it loads.";
+  } else st.textContent = "";
 }
 async function saveImageCfg(){
-  const patch = {enabled: $("#imgEnabled").checked, endpoint: $("#imgEndpoint").value.trim(), api: $("#imgApi").value,
+  const patch = {enabled: $("#imgEnabled").checked, manage: $("#imgManage").checked,
+    endpoint: $("#imgEndpoint").value.trim(), api: $("#imgApi").value,
     steps: +$("#imgSteps").value || 25, width: +$("#imgW").value || 512, height: +$("#imgH").value || 512,
     negative: $("#imgNegative").value.trim(), model: $("#imgModel").value.trim()};
-  try{ imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: patch})})).json(); }
+  try{ imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: patch})})).json(); drawImage(); }
   catch(e){ toast(e.message); }
 }
 if($("#imgEnabled")){
-  ["#imgEnabled", "#imgApi"].forEach(s2 => $(s2).onchange = saveImageCfg);
+  ["#imgEnabled", "#imgManage", "#imgApi"].forEach(s2 => $(s2).onchange = saveImageCfg);
   ["#imgEndpoint", "#imgSteps", "#imgW", "#imgH", "#imgNegative", "#imgModel"].forEach(s2 => $(s2).onchange = saveImageCfg);
   $("#imgTest").onclick = async () => {
     $("#imgStatus").textContent = "Testing…"; await saveImageCfg();

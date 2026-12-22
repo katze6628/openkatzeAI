@@ -3,6 +3,23 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.31.0 – 22 December 2026
+
+**Run the image server for you (like the search engine).**
+
+- New **install-image.sh** sets up Stable Diffusion WebUI Forge in
+  ~/.local/share/openkatzeai/image, picking the right PyTorch for your card
+  (AMD/ROCm, NVIDIA/CUDA or CPU). You add a model checkpoint yourself.
+- New **"Run an image server for me"** switch in Settings → Image generation.
+  When it's on, OpenKatzeAI starts and stops Forge together with the app — just
+  like SearXNG — and points image generation at it automatically, so there's no
+  address to configure. The setting shows whether it's installed and running.
+- The managed server listens only on 127.0.0.1, is checked in ./start.sh --check,
+  and the first image waits for it to finish loading.
+
+Note: the image server is much heavier than SearXNG (gigabytes of PyTorch plus a
+model, and it uses the GPU), so this mode is off by default.
+
 ## 1.30.0 – 22 December 2026
 
 **Image generation (local).**

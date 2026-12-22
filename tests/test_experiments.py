@@ -880,6 +880,14 @@ class ImageGen(Base):
         with self.assertRaises(s.ToolError):
             s.image_bytes("../etc/passwd")
 
+    def test_managed_but_not_installed_errors(self):
+        orig = s.LocalImage.DIR
+        s.LocalImage.DIR = os.path.join(self.work, "noimg")      # a folder with no webui.sh
+        self.addCleanup(lambda: setattr(s.LocalImage, "DIR", orig))
+        s.image_config_save({"enabled": True, "manage": True})
+        with self.assertRaises(s.ToolError):
+            s.image_generate("anything")                          # tells the user to run install-image.sh
+
 
 class McpClient(Base):
     """External tool servers (MCP): connect to a local server over stdio and use its tools."""
