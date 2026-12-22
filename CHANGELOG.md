@@ -3,6 +3,20 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.34.0 – 23 December 2026
+
+**Tunable image settings, and ComfyUI made easy.**
+
+- **CFG scale, sampler and scheduler** are now settings, applied to AUTOMATIC1111/
+  Forge and ComfyUI alike. The Generate dialog has an **Advanced** section to
+  override steps, CFG, size and sampler for a single image without changing your
+  defaults.
+- **ComfyUI can be run for you.** `install-image.sh --engine comfyui` installs
+  ComfyUI (its own virtual environment and the right PyTorch for your card), and
+  the **"Run an image server for me"** switch now starts and stops ComfyUI too —
+  so it's as simple as Forge: no separate terminal, no port to wire up.
+  OpenKatzeAI detects which engine is installed and talks to it the right way.
+
 ## 1.33.0 – 22 December 2026
 
 **ComfyUI support for image generation.**

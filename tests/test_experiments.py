@@ -866,7 +866,7 @@ class ImageGen(Base):
         self.assertTrue(r["ok"])
         self.assertIn("test-sd", r["models"])
 
-    def _serve_comfy(self):
+    def _serve_comfy(self, captured):
         png = base64.b64decode(self.PNG)
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -896,7 +896,11 @@ class ImageGen(Base):
                     self._json({})
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                try:
+                    captured["graph"] = json.loads(raw).get("prompt")
+                except ValueError:
+                    pass
                 self._json({"prompt_id": "pid1"})
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -905,13 +909,57 @@ class ImageGen(Base):
         return srv.server_address[1]
 
     def test_comfyui_generate_and_probe(self):
-        port = self._serve_comfy()
-        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui"})
-        res = s.image_generate("a red cube")
+        cap = {}
+        port = self._serve_comfy(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui",
+                             "sampler": "dpmpp_2m", "scheduler": "karras", "cfg_scale": 9.5})
+        res = s.image_generate("a red cube", {"steps": 12})
         self.assertEqual(len(res["images"]), 1)
         self.assertTrue(s.image_bytes(res["images"][0]["id"]).startswith(b"\x89PNG"))
-        r = s.image_probe()
-        self.assertIn("test.safetensors", r["models"])
+        k = cap["graph"]["3"]["inputs"]                       # the KSampler node carries the chosen params
+        self.assertEqual(k["sampler_name"], "dpmpp_2m")
+        self.assertEqual(k["scheduler"], "karras")
+        self.assertEqual(k["cfg"], 9.5)
+        self.assertEqual(k["steps"], 12)
+        self.assertIn("test.safetensors", s.image_probe()["models"])
+
+    def test_a1111_body_carries_cfg_scale(self):
+        cap = {}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                cap.update(json.loads(raw))
+                body = json.dumps({"images": [ImageGen.PNG]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        port = srv.server_address[1]
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111", "cfg_scale": 8})
+        s.image_generate("x", {"sampler": "DPM++ 2M", "steps": 20})
+        self.assertEqual(cap["cfg_scale"], 8)
+        self.assertEqual(cap["sampler_name"], "DPM++ 2M")
+        self.assertEqual(cap["steps"], 20)
+
+    def test_managed_engine_detection(self):
+        orig = s.LocalImage.DIR
+        d = os.path.join(self.work, "img-comfy")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, ".okai-engine"), "w") as f:
+            f.write("comfyui")
+        s.LocalImage.DIR = d
+        self.addCleanup(lambda: setattr(s.LocalImage, "DIR", orig))
+        self.assertEqual(s.LocalImage.engine(), "comfyui")
+        self.assertEqual(s.LocalImage.api(), "comfyui")
 
     def test_cloud_endpoint_is_refused(self):
         s.image_config_save({"enabled": True, "endpoint": "https://images.example.com", "api": "a1111"})

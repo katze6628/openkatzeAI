@@ -2502,29 +2502,34 @@ function drawImage(){
   $("#imgEndpoint").value = imageCfg.endpoint || "http://127.0.0.1:7860";
   $("#imgApi").value = imageCfg.api || "a1111";
   $("#imgSteps").value = imageCfg.steps || 25;
+  $("#imgCfg").value = imageCfg.cfg_scale != null ? imageCfg.cfg_scale : 7;
   $("#imgW").value = imageCfg.width || 512;
   $("#imgH").value = imageCfg.height || 512;
+  $("#imgSampler").value = imageCfg.sampler || "";
+  $("#imgScheduler").value = imageCfg.scheduler || "";
   $("#imgNegative").value = imageCfg.negative || "";
   $("#imgModel").value = imageCfg.model || "";
   $("#imgEndpointRow").style.display = imageCfg.manage ? "none" : "";
   const st = $("#imgManageStatus");
   if(imageCfg.manage){
     st.textContent = !imageCfg.managed_installed
-      ? "Not installed yet — in the OpenKatzeAI folder run:  bash install-image.sh  (add --engine a1111 for AUTOMATIC1111, or --download-model for a starter model), then restart OpenKatzeAI."
+      ? "Not installed yet — in the OpenKatzeAI folder run:  bash install-image.sh  (or --engine comfyui / --engine a1111, add --download-model for a starter model), then restart OpenKatzeAI."
       : imageCfg.managed_running ? "Installed and running." : "Installed. It starts with OpenKatzeAI; the first image can take a few minutes while it loads.";
   } else st.textContent = "";
 }
 async function saveImageCfg(){
   const patch = {enabled: $("#imgEnabled").checked, manage: $("#imgManage").checked,
     endpoint: $("#imgEndpoint").value.trim(), api: $("#imgApi").value,
-    steps: +$("#imgSteps").value || 25, width: +$("#imgW").value || 512, height: +$("#imgH").value || 512,
+    steps: +$("#imgSteps").value || 25, cfg_scale: +$("#imgCfg").value || 7,
+    width: +$("#imgW").value || 512, height: +$("#imgH").value || 512,
+    sampler: $("#imgSampler").value.trim(), scheduler: $("#imgScheduler").value.trim(),
     negative: $("#imgNegative").value.trim(), model: $("#imgModel").value.trim()};
   try{ imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: patch})})).json(); drawImage(); }
   catch(e){ toast(e.message); }
 }
 if($("#imgEnabled")){
   ["#imgEnabled", "#imgManage", "#imgApi"].forEach(s2 => $(s2).onchange = saveImageCfg);
-  ["#imgEndpoint", "#imgSteps", "#imgW", "#imgH", "#imgNegative", "#imgModel"].forEach(s2 => $(s2).onchange = saveImageCfg);
+  ["#imgEndpoint", "#imgSteps", "#imgCfg", "#imgW", "#imgH", "#imgSampler", "#imgScheduler", "#imgNegative", "#imgModel"].forEach(s2 => $(s2).onchange = saveImageCfg);
   $("#imgTest").onclick = async () => {
     $("#imgStatus").textContent = "Testing…"; await saveImageCfg();
     try{
@@ -2546,8 +2551,11 @@ $("#genRun") && ($("#genRun").onclick = async () => {
   const res = $("#genResult"); res.innerHTML = `<p class="explain">Generating… this can take a while on CPU.</p>`;
   $("#genRun").disabled = true;
   try{
-    const r = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "generate", prompt,
-      n: +$("#genN").value || 1})})).json();
+    const body = {action: "generate", prompt, n: +$("#genN").value || 1};
+    const ov = {steps: "#genSteps", cfg_scale: "#genCfg", width: "#genW", height: "#genH"};
+    for(const k in ov){ const v = $(ov[k]).value.trim(); if(v) body[k] = +v; }
+    if($("#genSampler").value.trim()) body.sampler = $("#genSampler").value.trim();
+    const r = await (await api("/app/image", {method: "POST", body: JSON.stringify(body)})).json();
     res.innerHTML = `<div class="genimgs">` + (r.images || []).map(im => `<img data-imgid="${im.id}" alt="generated image">`).join("") + `</div>`
       + `<div class="row2" style="margin-top:8px"><button class="btn" id="genToChat">Add to chat</button></div>`;
     loadImages(res);

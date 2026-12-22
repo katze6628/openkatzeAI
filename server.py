@@ -1145,7 +1145,8 @@ def tool_search_docs(_base, args):
 
 # --- Image generation: talk to a Stable-Diffusion server the user runs locally (never a cloud service) --------
 IMAGE_DEFAULTS = {"enabled": False, "manage": False, "endpoint": "http://127.0.0.1:7860", "api": "a1111",
-                  "steps": 25, "width": 512, "height": 512, "negative": "", "sampler": "", "model": ""}
+                  "steps": 25, "width": 512, "height": 512, "negative": "", "sampler": "", "scheduler": "normal",
+                  "cfg_scale": 7.0, "model": ""}
 
 
 def image_config_path():
@@ -1215,7 +1216,7 @@ def _image_target(cfg):
             raise ToolError("The local image server is still starting (the first start downloads PyTorch and a "
                             "model and can take several minutes, and it needs a model installed). Check its log at "
                             + os.path.join(STATE_DIR, "image.log") + " and try again.")
-        return LocalImage.URL, "a1111"
+        return LocalImage.URL, LocalImage.api()
     return _image_endpoint(cfg), cfg["api"]
 
 
@@ -1261,7 +1262,7 @@ def _comfy_models(url):
         return []
 
 
-def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampler):
+def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampler, scheduler, cfg_scale):
     """Run a standard text-to-image workflow on a local ComfyUI server and return the images as base64."""
     ckpt = model or (_comfy_models(url)[:1] or [""])[0]
     if not ckpt:
@@ -1272,8 +1273,8 @@ def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampl
         "5": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": n}},
         "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 1]}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["4", 1]}},
-        "3": {"class_type": "KSampler", "inputs": {"seed": secrets.randbelow(2**53), "steps": steps, "cfg": 7.0,
-              "sampler_name": sampler or "euler", "scheduler": "normal", "denoise": 1.0,
+        "3": {"class_type": "KSampler", "inputs": {"seed": secrets.randbelow(2**53), "steps": steps, "cfg": cfg_scale,
+              "sampler_name": sampler or "euler", "scheduler": scheduler or "normal", "denoise": 1.0,
               "model": ["4", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0]}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "openkatzeai", "images": ["8", 0]}},
@@ -1330,15 +1331,23 @@ def image_generate(prompt, opts=None):
     height = max(64, min(int(opts.get("height") or cfg["height"]), 2048))
     steps = max(1, min(int(opts.get("steps") or cfg["steps"]), 150))
     negative = str(opts.get("negative") or cfg.get("negative") or "")
+    sampler = str(opts.get("sampler") or cfg.get("sampler") or "")
+    scheduler = str(opts.get("scheduler") or cfg.get("scheduler") or "normal")
+    try:
+        cfg_scale = max(1.0, min(float(opts.get("cfg_scale") or cfg.get("cfg_scale") or 7.0), 30.0))
+    except (ValueError, TypeError):
+        cfg_scale = 7.0
     if api == "a1111":
-        body = {"prompt": prompt, "negative_prompt": negative, "steps": steps,
+        body = {"prompt": prompt, "negative_prompt": negative, "steps": steps, "cfg_scale": cfg_scale,
                 "width": width, "height": height, "n_iter": n, "batch_size": 1}
-        if cfg.get("sampler"):
-            body["sampler_name"] = cfg["sampler"]
+        if sampler:
+            body["sampler_name"] = sampler
+        if scheduler:
+            body["scheduler"] = scheduler
         data = _image_post(url + "/sdapi/v1/txt2img", body)
         b64s = data.get("images") or []
     elif api == "comfyui":
-        b64s = _comfy_generate(url, prompt, negative, width, height, steps, n, cfg.get("model"), cfg.get("sampler"))
+        b64s = _comfy_generate(url, prompt, negative, width, height, steps, n, cfg.get("model"), sampler, scheduler, cfg_scale)
     else:                                                # OpenAI-compatible (LocalAI and similar), local only
         body = {"prompt": prompt, "n": n, "size": f"{width}x{height}", "response_format": "b64_json"}
         if cfg.get("model"):
@@ -1966,13 +1975,32 @@ class LocalImage:
         return os.path.join(cls.DIR, "webui.sh")
 
     @classmethod
+    def engine(cls):
+        """Which image server install-image.sh set up: 'comfyui', or 'a1111' (covers Forge)."""
+        try:
+            with open(os.path.join(cls.DIR, ".okai-engine"), encoding="utf-8") as f:
+                e = f.read().strip()
+            if e:
+                return "comfyui" if e == "comfyui" else "a1111"
+        except OSError:
+            pass
+        if os.path.exists(os.path.join(cls.DIR, "main.py")) and not os.path.exists(cls.script()):
+            return "comfyui"
+        return "a1111"
+
+    @classmethod
+    def api(cls):
+        return "comfyui" if cls.engine() == "comfyui" else "a1111"
+
+    @classmethod
     def installed(cls):
-        return os.path.exists(cls.script())
+        return os.path.exists(cls.script()) or os.path.exists(os.path.join(cls.DIR, "main.py"))
 
     @classmethod
     def reachable(cls, timeout=1.5):
+        path = "/system_stats" if cls.engine() == "comfyui" else "/sdapi/v1/sd-models"
         try:
-            with urllib.request.urlopen(cls.URL + "/sdapi/v1/sd-models", timeout=timeout) as r:
+            with urllib.request.urlopen(cls.URL + path, timeout=timeout) as r:
                 return r.status == 200
         except (urllib.error.URLError, OSError, ValueError):
             return False
@@ -1986,9 +2014,24 @@ class LocalImage:
         if os.path.exists(path) and os.path.getsize(path) > 5_000_000:
             os.replace(path, path + ".1")
         log = open(path, "ab")
-        args = ["bash", cls.script(), "--api", "--nowebui", "--skip-torch-cuda-test", "--port", str(cls.PORT)]
+        env = dict(os.environ)
+        try:                                                   # extra env (e.g. HSA_OVERRIDE for AMD) from the installer
+            with open(os.path.join(cls.DIR, ".okai-env"), encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if "=" in line and not line.startswith("#"):
+                        k, v = line.split("=", 1)
+                        env.setdefault(k.strip(), v.strip())
+        except OSError:
+            pass
+        if cls.engine() == "comfyui":
+            py = os.path.join(cls.DIR, "venv", "bin", "python")
+            py = py if os.path.exists(py) else sys.executable
+            args = [py, "main.py", "--port", str(cls.PORT)]   # ComfyUI binds 127.0.0.1 unless --listen is given
+        else:
+            args = ["bash", cls.script(), "--api", "--nowebui", "--skip-torch-cuda-test", "--port", str(cls.PORT)]
         try:
-            cls.proc = subprocess.Popen(args, cwd=cls.DIR, env=dict(os.environ), stdin=subprocess.DEVNULL,
+            cls.proc = subprocess.Popen(args, cwd=cls.DIR, env=env, stdin=subprocess.DEVNULL,
                                         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as e:
             print(f"Could not start the local image server: {e}")
