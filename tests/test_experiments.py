@@ -819,6 +819,68 @@ class AgentImages(Base):
                         "the steering note should appear in the agent conversation")
 
 
+class ImageGen(Base):
+    """Image generation talks to a local Stable-Diffusion server (here, a fake one) and never a cloud service."""
+    PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+    def _serve(self):
+        png = self.PNG
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self._send({"images": [png]})
+
+            def do_GET(self):
+                self._send([{"model_name": "test-sd"}])
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def test_generate_stores_png_and_tool_returns_marker(self):
+        port = self._serve()
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111"})
+        res = s.image_generate("a red cube")
+        self.assertEqual(len(res["images"]), 1)
+        self.assertTrue(s.image_bytes(res["images"][0]["id"]).startswith(b"\x89PNG"))
+        out = s.run_tool("generate_image", {"prompt": "a cat"})
+        self.assertRegex(out, r"\[\[image:[0-9a-f]{16}\]\]")
+
+    def test_probe_lists_models(self):
+        port = self._serve()
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111"})
+        r = s.image_probe()
+        self.assertTrue(r["ok"])
+        self.assertIn("test-sd", r["models"])
+
+    def test_cloud_endpoint_is_refused(self):
+        s.image_config_save({"enabled": True, "endpoint": "https://images.example.com", "api": "a1111"})
+        with self.assertRaises(s.ToolError):
+            s.image_generate("anything")
+
+    def test_disabled_is_refused(self):
+        s.image_config_save({"enabled": False})
+        with self.assertRaises(s.ToolError):
+            s.image_generate("anything")
+
+    def test_bad_image_id_refused(self):
+        with self.assertRaises(s.ToolError):
+            s.image_bytes("../etc/passwd")
+
+
 class McpClient(Base):
     """External tool servers (MCP): connect to a local server over stdio and use its tools."""
     def setUp(self):

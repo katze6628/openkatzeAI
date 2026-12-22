@@ -59,6 +59,16 @@
 <div id="popup" class="popup" hidden></div>
 <dialog id="imageDialog"><img alt=""></dialog>
 
+<dialog id="genDialog">
+  <div class="dhead"><h2>Generate image</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <textarea id="genPrompt" spellcheck="false" placeholder="Describe the image: subject, style, composition…"></textarea>
+    <div class="row2" style="margin-top:8px"><label class="mini">Count <input id="genN" type="number" min="1" max="4" value="1" style="width:60px"></label>
+      <button class="btn primary" id="genRun">Generate</button></div>
+    <div id="genResult" style="margin-top:10px"></div>
+  </div>
+</dialog>
+
 <dialog id="changesDialog">
   <div class="dhead"><h2>File changes</h2><button data-close>×</button></div>
   <div class="dbody">
@@ -290,6 +300,22 @@
       <div style="margin-top:10px"><span class="explain" style="margin:0 0 4px">Built-in references (one click to add):</span><div id="docsBuiltins" class="row2" style="flex-wrap:wrap;gap:6px;margin-top:4px"></div></div>
       <div class="row2" style="margin-top:10px"><input id="docsPath" placeholder="Full path to a docs folder or file on this computer" style="flex:1"><button class="btn primary" id="docsAdd">Add</button></div>
       <div class="row2" style="margin-top:8px"><button class="btn small" id="docsReindex">Reindex now</button><span id="docsStatus" class="explain" style="margin:0"></span></div>
+    </details>
+
+    <details class="section" id="secImage">
+      <summary>Image generation</summary>
+      <p class="explain">Generate images with a Stable-Diffusion server running on this computer (or your local network) — nothing is sent to a cloud service. Works with the AUTOMATIC1111 / Forge API, or any OpenAI-compatible local image server. ComfyUI is not supported yet.</p>
+      <label class="inline"><input type="checkbox" id="imgEnabled"> Enable image generation</label>
+      <div class="row2" style="margin-top:8px"><input id="imgEndpoint" placeholder="http://127.0.0.1:7860" style="flex:1">
+        <select id="imgApi"><option value="a1111">AUTOMATIC1111 / Forge</option><option value="openai">OpenAI-compatible</option></select></div>
+      <div class="row2" style="margin-top:8px">
+        <label class="mini">Steps <input id="imgSteps" type="number" min="1" max="150" style="width:70px"></label>
+        <label class="mini">Width <input id="imgW" type="number" min="64" max="2048" step="64" style="width:80px"></label>
+        <label class="mini">Height <input id="imgH" type="number" min="64" max="2048" step="64" style="width:80px"></label>
+        <label class="mini">Model <input id="imgModel" placeholder="(optional)" style="width:140px"></label>
+      </div>
+      <input id="imgNegative" placeholder="Default negative prompt (optional)" style="width:100%;margin-top:8px">
+      <div class="row2" style="margin-top:8px"><button class="btn small" id="imgTest">Test connection</button><span id="imgStatus" class="explain" style="margin:0"></span></div>
     </details>
 
     <details class="section" id="secToolPerms">

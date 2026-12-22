@@ -996,6 +996,7 @@ function toolLabel(name, a){
     find_files:   "Finds files: " + (a.pattern || ""),
     semantic_search: "Searches by meaning: " + (a.query || ""),
     search_docs:  "Looks it up in the docs: " + (a.query || ""),
+    generate_image: "Generates an image: " + (a.prompt || ""),
     repo_map:     "Maps the codebase" + (a.query ? ": " + a.query : ""),
     write_file:   (a.append ? "Adds to " : "Writes ") + (a.path || ""),
     edit_file:    "Edits " + (a.path || ""),
@@ -1041,12 +1042,16 @@ function fillMessage(d, m, i){
     const content = String(m.content || "");
     const fileChange = EDIT_TOOLS.has(m.tool_name) && m._args && m._args.path && !m._denied && !content.startsWith("Error") && !m._undone;
     const dm = content.match(/```diff\n([\s\S]*?)\n```/);
-    const head = dm ? content.slice(0, dm.index).trim() : content;
+    const imgIds = [...content.matchAll(/\[\[image:([0-9a-f]{16})\]\]/g)].map(r => r[1]);
+    let head = dm ? content.slice(0, dm.index).trim() : content;
+    head = head.replace(/\[\[image:[0-9a-f]{16}\]\]/g, "").trim();
+    const imgHtml = imgIds.length ? `<div class="genimgs">${imgIds.map(id => `<img data-imgid="${id}" alt="generated image">`).join("")}</div>` : "";
     const diffHtml = dm ? `<div class="diff">${renderDiff(dm[1])}</div>` : "";
     const undoBtn = fileChange ? `<button class="btn small" data-undo="${esc(m._args.path)}" title="Restore ${esc(m._args.path)} to the version before this change">↩ Undo</button>` : "";
     const undone = m._undone ? `<span class="s" style="color:var(--muted)">↩ undone</span>` : "";
-    d.innerHTML = `<details class="step"${dm ? " open" : ""}><summary><span class="t">${esc(label)}</span><span class="s">${m._denied ? "denied" : m._cut ? "cut off, trying again in parts" : "result"} ▾</span></summary>`
-      + `<pre>${esc(head)}</pre>${diffHtml}${(undoBtn || undone) ? `<div class="step-actions">${undoBtn}${undone}</div>` : ""}</details>`;
+    d.innerHTML = `<details class="step"${(dm || imgIds.length) ? " open" : ""}><summary><span class="t">${esc(label)}</span><span class="s">${m._denied ? "denied" : m._cut ? "cut off, trying again in parts" : "result"} ▾</span></summary>`
+      + `<pre>${esc(head)}</pre>${imgHtml}${diffHtml}${(undoBtn || undone) ? `<div class="step-actions">${undoBtn}${undone}</div>` : ""}</details>`;
+    if(imgIds.length){ loadImages(d); d.querySelectorAll("img[data-imgid]").forEach(im => im.onclick = () => { if(im.src){ $("#imageDialog img").src = im.src; $("#imageDialog").showModal(); } }); }
     const ub = d.querySelector("[data-undo]");
     if(ub) ub.onclick = async () => {
       ub.disabled = true;
@@ -1247,10 +1252,28 @@ const TOOLS_DOCS = [
   fn("search_docs", "Search the local documentation knowledge base by meaning (language references, manuals, and any doc folders the user added). It all stays on this machine. Use it when you are unsure how a function, syntax or library works, before guessing. Returns the most relevant passages with their source.",
     {query: {type: "string", description: "What you want to look up, in your own words"}, k: {type: "integer", description: "How many passages to return (default 5)"}}, ["query"]),
 ];
+const TOOLS_IMAGE = [
+  fn("generate_image", "Generate an image from a text prompt using the local image server. Use it when the user asks for a picture, illustration, logo, diagram sketch or similar. Write a clear, detailed prompt describing subject, style and composition.",
+    {prompt: {type: "string", description: "Detailed description of the image to create"},
+     negative: {type: "string", description: "Optional: things to avoid in the image"},
+     width: {type: "integer", description: "Optional width in pixels"}, height: {type: "integer", description: "Optional height in pixels"}}, ["prompt"]),
+];
 /* Experiments (Settings > Experimental): extra, risky actions, only while switched on. */
 let exp = {experiments: {}, names: {}, tools: [], root: {}, browser: {}, agents: []};
 let docs = {sources: [], builtins: []};
 async function loadDocs(){ try{ docs = await (await api("/app/docs")).json(); }catch(e){ docs = {sources: [], builtins: []}; } }
+let imageCfg = {enabled: false};
+async function loadImageCfg(){ try{ imageCfg = await (await api("/app/image")).json(); }catch(e){ imageCfg = {enabled: false}; } }
+// Generated images are fetched with the token (an <img src> can't send it) and shown via a blob URL.
+async function loadImages(root){
+  for(const img of (root || document).querySelectorAll("img[data-imgid]:not([data-loaded])")){
+    img.dataset.loaded = "1";
+    try{
+      const blob = await (await api("/app/image/view?id=" + encodeURIComponent(img.dataset.imgid))).blob();
+      img.src = URL.createObjectURL(blob);
+    }catch(e){ img.alt = "image unavailable"; }
+  }
+}
 const expOn = name => !!(exp.experiments && exp.experiments[name]);
 const TOOLS_BROWSER = [
   fn("browser_open", "Open a web address in the user's own browser (where the user is signed in to their accounts). Returns the visible text and a numbered list of links, buttons and fields.",
@@ -1293,7 +1316,7 @@ function customToolList(){
 }
 function webOn(){ return !!settings.internet && !settings.offline; }
 function toolList(){
-  return [...(webOn() ? TOOLS_WEB : []), ...TOOLS_MEMORY, ...((docs.sources && docs.sources.length) ? TOOLS_DOCS : []), ...(settings.folder ? TOOLS_FOLDER : []),
+  return [...(webOn() ? TOOLS_WEB : []), ...TOOLS_MEMORY, ...((docs.sources && docs.sources.length) ? TOOLS_DOCS : []), ...(imageCfg.enabled ? TOOLS_IMAGE : []), ...(settings.folder ? TOOLS_FOLDER : []),
     ...(expOn("browser") && !settings.offline ? TOOLS_BROWSER : []),
     ...(expOn("tools") ? [...TOOLS_SELFMADE, ...customToolList()] : []),
     ...(expOn("root") ? TOOLS_ROOT : []), ...(expOn("models") ? TOOLS_MODELS : []),
@@ -2001,6 +2024,7 @@ function paletteCommands(){
     {label: "Prompt library", run: () => openLibrary()},
     {label: "Projects", run: () => openSettings("secProjects")},
     {label: "File changes (review & undo)", run: () => openChanges()},
+    {label: "Generate image", run: () => openGenerate()},
     {label: "Documentation (knowledge base)", run: () => openSettings("secDocs")},
     {label: "Tool permissions", run: () => openSettings("secToolPerms")},
     {label: "Activity in this chat", run: () => openActivity()},
@@ -2207,6 +2231,7 @@ async function openSettings(section){
   if(typeof section === "string" && section) $("#" + section).open = true;
   drawProjects(); drawToolPolicy(); drawAppearance();
   loadDocs().then(drawDocs);
+  loadImageCfg().then(drawImage);
   $("#optLang").value = settings.lang;
   $("#optCtx").value = String(settings.ctx);
   if(settings.model) await getInfo(settings.model);
@@ -2468,6 +2493,65 @@ $("#docsAdd") && ($("#docsAdd").onclick = () => {
 $("#docsPath") && ($("#docsPath").onkeydown = e => { if(e.key === "Enter"){ e.preventDefault(); $("#docsAdd").click(); } });
 $("#docsReindex") && ($("#docsReindex").onclick = () => docsAction({action: "reindex"}));
 drawDocs();
+
+/* Image generation: a local Stable-Diffusion server the user runs (A1111-style or OpenAI-compatible). */
+function drawImage(){
+  if(!$("#imgEnabled")) return;
+  $("#imgEnabled").checked = !!imageCfg.enabled;
+  $("#imgEndpoint").value = imageCfg.endpoint || "http://127.0.0.1:7860";
+  $("#imgApi").value = imageCfg.api || "a1111";
+  $("#imgSteps").value = imageCfg.steps || 25;
+  $("#imgW").value = imageCfg.width || 512;
+  $("#imgH").value = imageCfg.height || 512;
+  $("#imgNegative").value = imageCfg.negative || "";
+  $("#imgModel").value = imageCfg.model || "";
+}
+async function saveImageCfg(){
+  const patch = {enabled: $("#imgEnabled").checked, endpoint: $("#imgEndpoint").value.trim(), api: $("#imgApi").value,
+    steps: +$("#imgSteps").value || 25, width: +$("#imgW").value || 512, height: +$("#imgH").value || 512,
+    negative: $("#imgNegative").value.trim(), model: $("#imgModel").value.trim()};
+  try{ imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: patch})})).json(); }
+  catch(e){ toast(e.message); }
+}
+if($("#imgEnabled")){
+  ["#imgEnabled", "#imgApi"].forEach(s2 => $(s2).onchange = saveImageCfg);
+  ["#imgEndpoint", "#imgSteps", "#imgW", "#imgH", "#imgNegative", "#imgModel"].forEach(s2 => $(s2).onchange = saveImageCfg);
+  $("#imgTest").onclick = async () => {
+    $("#imgStatus").textContent = "Testing…"; await saveImageCfg();
+    try{
+      const r = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "probe"})})).json();
+      $("#imgStatus").textContent = r.ok ? ("Connected" + (r.models && r.models.length ? ` · ${r.models.length} model(s): ${r.models.slice(0, 3).join(", ")}` : "")) : ("Not reachable: " + (r.error || "no response"));
+    }catch(e){ $("#imgStatus").textContent = e.message; }
+  };
+}
+drawImage();
+
+async function openGenerate(prefill){
+  if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
+  $("#genPrompt").value = prefill || "";
+  $("#genResult").innerHTML = "";
+  $("#genDialog").showModal();
+}
+$("#genRun") && ($("#genRun").onclick = async () => {
+  const prompt = $("#genPrompt").value.trim(); if(!prompt){ toast("Describe the image first."); return; }
+  const res = $("#genResult"); res.innerHTML = `<p class="explain">Generating… this can take a while on CPU.</p>`;
+  $("#genRun").disabled = true;
+  try{
+    const r = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "generate", prompt,
+      n: +$("#genN").value || 1})})).json();
+    res.innerHTML = `<div class="genimgs">` + (r.images || []).map(im => `<img data-imgid="${im.id}" alt="generated image">`).join("") + `</div>`
+      + `<div class="row2" style="margin-top:8px"><button class="btn" id="genToChat">Add to chat</button></div>`;
+    loadImages(res);
+    res.querySelectorAll("img[data-imgid]").forEach(im => im.onclick = () => { if(im.src){ $("#imageDialog img").src = im.src; $("#imageDialog").showModal(); } });
+    $("#genToChat").onclick = () => {
+      const ids = (r.images || []).map(im => `[[image:${im.id}]]`).join(" ");
+      current.messages.push({role: "user", content: "Generated image: " + prompt},
+                            {role: "tool", tool_name: "generate_image", _args: {prompt}, content: `Created ${(r.images || []).length} image(s) for: ${prompt}\n${ids}`});
+      save(); drawMessages(); $("#genDialog").close();
+    };
+  }catch(e){ res.innerHTML = `<p class="explain">${esc(e.message)}</p>`; }
+  finally{ $("#genRun").disabled = false; }
+});
 $("#optLang").onchange = e => { settings.lang = e.target.value; saveSettings(); };
 $("#optCmdNet").onchange = e => { settings.commandNetwork = e.target.checked; saveSettings(); };
 $("#optCtx").onchange = e => { settings.ctx = Number(e.target.value); saveSettings(); drawMeter(); loaded = []; preload(settings.model); };
@@ -3107,6 +3191,7 @@ document.addEventListener("keydown", e => {
   showWhatIsNew();
   loadExperiments();
   loadDocs();
+  loadImageCfg();
   checkHealth();
   checkUpdate();
   if(!models.length && !status.text().startsWith("Error:")) openWizard();

@@ -1143,6 +1143,161 @@ def tool_search_docs(_base, args):
     return "\n\n".join(f"[{h['source']} · {h['file']} · score {h['score']}]\n{h['text']}" for h in hits)
 
 
+# --- Image generation: talk to a Stable-Diffusion server the user runs locally (never a cloud service) --------
+IMAGE_DEFAULTS = {"enabled": False, "endpoint": "http://127.0.0.1:7860", "api": "a1111",
+                  "steps": 25, "width": 512, "height": 512, "negative": "", "sampler": "", "model": ""}
+
+
+def image_config_path():
+    return os.path.join(STATE_DIR, "image.json")
+
+
+def image_config_load():
+    cfg = dict(IMAGE_DEFAULTS)
+    try:
+        with open(image_config_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg.update({k: data[k] for k in IMAGE_DEFAULTS if k in data})
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def image_config_save(patch):
+    cfg = image_config_load()
+    for k in IMAGE_DEFAULTS:
+        if k in patch:
+            cfg[k] = patch[k]
+    try:
+        private_dir(STATE_DIR)
+        safe_write(image_config_path(), json.dumps(cfg, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+    return cfg
+
+
+def _is_local_host(host):
+    """Image generation must stay on this machine or the local network — never a cloud endpoint."""
+    host = (host or "").split(":")[0].lower().strip("[]")
+    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".local") or host.endswith(".localhost"):
+        return True
+    if host.startswith("10.") or host.startswith("192.168.") or host.startswith("127."):
+        return True
+    if host.startswith("172."):
+        try:
+            return 16 <= int(host.split(".")[1]) <= 31
+        except (ValueError, IndexError):
+            return False
+    return False
+
+
+def _image_endpoint(cfg):
+    url = (cfg.get("endpoint") or "").rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        raise ToolError("Set a valid image-server address in Settings (for example http://127.0.0.1:7860).")
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not _is_local_host(host):
+        raise ToolError("For privacy, image generation only works with a server on this computer or local "
+                        "network (localhost, 10.x, 192.168.x, 172.16–31.x). A cloud image service is not allowed.")
+    return url
+
+
+def _image_post(url, payload, timeout=300):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    with _opener.open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def image_probe():
+    cfg = image_config_load()
+    url = _image_endpoint(cfg)
+    path = "/sdapi/v1/sd-models" if cfg["api"] == "a1111" else "/v1/models"
+    try:
+        req = urllib.request.Request(url + path, headers={"Accept": "application/json"})
+        with _opener.open(req, timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        if cfg["api"] == "a1111" and isinstance(data, list):
+            names = [m.get("model_name") or m.get("title") for m in data][:50]
+        else:
+            names = [m.get("id") for m in (data.get("data") or [])][:50]
+        return {"ok": True, "models": [n for n in names if n]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _img_store():
+    return os.path.join(STATE_DIR, "images")
+
+
+def image_generate(prompt, opts=None):
+    """Generate one or more images with the local server and store them so the browser can show them."""
+    opts = opts or {}
+    cfg = image_config_load()
+    if not cfg.get("enabled"):
+        raise ToolError("Image generation is switched off. Turn it on in Settings → Image generation.")
+    prompt = (prompt or "").strip()
+    if not prompt:
+        raise ToolError("Give a prompt describing the image.")
+    url = _image_endpoint(cfg)
+    n = max(1, min(int(opts.get("n") or 1), 4))
+    width = max(64, min(int(opts.get("width") or cfg["width"]), 2048))
+    height = max(64, min(int(opts.get("height") or cfg["height"]), 2048))
+    steps = max(1, min(int(opts.get("steps") or cfg["steps"]), 150))
+    negative = str(opts.get("negative") or cfg.get("negative") or "")
+    if cfg["api"] == "a1111":
+        body = {"prompt": prompt, "negative_prompt": negative, "steps": steps,
+                "width": width, "height": height, "n_iter": n, "batch_size": 1}
+        if cfg.get("sampler"):
+            body["sampler_name"] = cfg["sampler"]
+        data = _image_post(url + "/sdapi/v1/txt2img", body)
+        b64s = data.get("images") or []
+    else:                                                # OpenAI-compatible (LocalAI and similar), local only
+        body = {"prompt": prompt, "n": n, "size": f"{width}x{height}", "response_format": "b64_json"}
+        if cfg.get("model"):
+            body["model"] = cfg["model"]
+        data = _image_post(url + "/v1/images/generations", body)
+        b64s = [d.get("b64_json") for d in (data.get("data") or []) if d.get("b64_json")]
+    if not b64s:
+        raise ToolError("The image server returned no image. Check that a model is loaded there.")
+    out = []
+    private_dir(_img_store())
+    for b64 in b64s[:n]:
+        raw = b64.split(",", 1)[1] if "," in b64 else b64
+        try:
+            blob = base64.b64decode(raw)
+        except (ValueError, TypeError):
+            continue
+        iid = secrets.token_hex(8)
+        with open(os.path.join(_img_store(), iid + ".png"), "wb") as f:
+            f.write(blob)
+        out.append({"id": iid, "width": width, "height": height})
+    if not out:
+        raise ToolError("The image server's reply could not be decoded.")
+    return {"images": out, "prompt": prompt}
+
+
+def image_bytes(iid):
+    if not re.fullmatch(r"[0-9a-f]{16}", iid or ""):
+        raise ToolError("Bad image id.")
+    try:
+        with open(os.path.join(_img_store(), iid + ".png"), "rb") as f:
+            return f.read()
+    except OSError:
+        raise ToolError("That image is no longer available.")
+
+
+def tool_generate_image(_base, args):
+    """Create an image from a text prompt with the local image server. Use it when the user asks for a picture,
+    illustration, logo or similar. Describe the subject, style and composition clearly in the prompt."""
+    res = image_generate(args.get("prompt") or "", {
+        "negative": args.get("negative"), "width": args.get("width"), "height": args.get("height")})
+    ids = " ".join(f"[[image:{im['id']}]]" for im in res["images"])
+    first = res["images"][0]
+    return f"Created {len(res['images'])} image(s) at {first['width']}×{first['height']} for: {res['prompt']}\n{ids}"
+
+
 def tool_search_files(base, args):
     pattern = (args.get("pattern") or "").strip()
     if not pattern:
@@ -2109,6 +2264,7 @@ TOOLS = {
     "repo_map": tool_repo_map,
     "semantic_search": tool_semantic_search,
     "search_docs": tool_search_docs,
+    "generate_image": tool_generate_image,
     "write_file": tool_write_file,
     "edit_file": tool_edit_file,
     "apply_patch": tool_apply_patch,
@@ -3812,6 +3968,18 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/app/changes":
             folder = urllib.parse.parse_qs(url.query).get("folder", [""])[0]
             return self._json(200, {"changes": changes_list(folder or None)})
+        if url.path == "/app/image":
+            return self._json(200, image_config_load())
+        if url.path == "/app/image/view":
+            iid = urllib.parse.parse_qs(url.query).get("id", [""])[0]
+            blob = image_bytes(iid)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(blob)))
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.end_headers()
+            self.wfile.write(blob)
+            return
         if url.path == "/app/mcp":
             return self._json(200, mcp_status())
         if url.path == "/app/conversations":
@@ -3941,6 +4109,21 @@ class Handler(SimpleHTTPRequestHandler):
             if not isinstance(req, dict) or req.get("action") != "undo_all":
                 raise ToolError("Unknown changes action.")
             return self._json(200, undo_all(req.get("folder") or None))
+        if self.path == "/app/image":
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict):
+                req = {}
+            action = str(req.get("action") or "")
+            if action == "config":
+                return self._json(200, image_config_save(req.get("config") or {}))
+            if action == "probe":
+                return self._json(200, image_probe())
+            if action == "generate":
+                return self._json(200, image_generate(req.get("prompt") or "", req))
+            raise ToolError("Unknown image action.")
         if self.path == "/app/docs":
             try:
                 req = json.loads(self._body() or b"{}")

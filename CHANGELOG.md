@@ -3,6 +3,24 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.30.0 – 22 December 2026
+
+**Image generation (local).**
+
+- Generate images from a text prompt using a Stable-Diffusion server you run on
+  this computer or local network — the **AUTOMATIC1111 / Forge** API, or any
+  **OpenAI-compatible** local image server. Nothing goes to a cloud service: the
+  endpoint is restricted to localhost and private addresses.
+- Set it up in **Settings → Image generation** (enable, server address, API style,
+  steps/size, optional model and default negative prompt) with a **Test
+  connection** button that lists the server's models.
+- A new **generate_image** tool means you can just ask ("make an image of …") and
+  the model creates it; the picture shows in the step and opens full-size on
+  click. There's also a **Generate image** entry in the command palette for a
+  direct prompt box, with "Add to chat".
+- Generated images are stored locally and fetched with your session token (shown
+  via blob URLs), so they stay private and work under the strict CSP.
+
 ## 1.29.0 – 22 December 2026
 
 **Multi-step undo, and a stop button for run.**
