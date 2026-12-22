@@ -1,25 +1,50 @@
 #!/usr/bin/env bash
-# OpenKatzeAI - install (or update) a local image generator: Stable Diffusion WebUI Forge.
+# OpenKatzeAI - install (or update) a local image generator.
 #
-# Forge is a free Stable-Diffusion interface (AGPL-3.0) with the same API as AUTOMATIC1111.
-# It runs only on this computer (127.0.0.1) and, once you turn on "Run an image server for me"
-# in Settings, it is started and stopped together with OpenKatzeAI.
+# Choose the engine (both use the same AUTOMATIC1111 API, so OpenKatzeAI works with either):
+#   --engine forge   Stable Diffusion WebUI Forge (default; good AMD support, newer)
+#   --engine a1111   AUTOMATIC1111 Stable Diffusion WebUI (the original)
+# Optionally download a small starter model:
+#   --download-model     also download an SD 1.5 checkpoint (~4 GB) so you can generate right away
 #
-# Everything goes into ~/.local/share/openkatzeai/image (no sudo needed, except once for a few
-# system packages). Run this script again to update it.
+# You can also set these with environment variables:
+#   OPENKATZEAI_IMAGE_ENGINE=forge|a1111
+#   OPENKATZEAI_IMAGE_DOWNLOAD_MODEL=1
+#   OPENKATZEAI_IMAGE_MODEL_URL=<url to a .safetensors>
+#
+# It runs only on this computer (127.0.0.1) and, once you turn on "Run an image server for me" in
+# Settings, it is started and stopped together with OpenKatzeAI. Everything goes into
+# ~/.local/share/openkatzeai/image (no sudo needed, except once for a few system packages).
 #
 # NOTE: this is a heavy install. The first run downloads PyTorch (several GB) and, on an AMD card
-# like the RX 7900 XTX, the ROCm build of PyTorch. You also need at least one model file (a
-# ".safetensors" checkpoint) in models/Stable-diffusion. This script does not download a model for
-# you, because model licences differ - it tells you where to put one at the end.
+# like the RX 7900 XTX, the ROCm build of PyTorch.
 set -e
 cd "$(dirname "$0")"
+
+ENGINE="${OPENKATZEAI_IMAGE_ENGINE:-forge}"
+DOWNLOAD_MODEL="${OPENKATZEAI_IMAGE_DOWNLOAD_MODEL:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --engine) ENGINE="$2"; shift 2 ;;
+    --engine=*) ENGINE="${1#*=}"; shift ;;
+    --download-model) DOWNLOAD_MODEL=1; shift ;;
+    -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "Unknown option: $1"; exit 1 ;;
+  esac
+done
+
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/openkatzeai/image"
 PORT="${OPENKATZEAI_IMAGE_PORT:-7861}"
-REPO="${OPENKATZEAI_IMAGE_REPO:-https://github.com/lllyasviel/stable-diffusion-webui-forge}"
-BRANCH="${OPENKATZEAI_IMAGE_VERSION:-main}"
+MODEL_URL="${OPENKATZEAI_IMAGE_MODEL_URL:-https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5/resolve/main/v1-5-pruned-emaonly.safetensors}"
 
-echo "=== Installing the local image server (Stable Diffusion WebUI Forge) ==="
+case "$ENGINE" in
+  forge) REPO="https://github.com/lllyasviel/stable-diffusion-webui-forge"; DEF_BRANCH="main"; NAME="Stable Diffusion WebUI Forge" ;;
+  a1111|automatic1111) ENGINE="a1111"; REPO="https://github.com/AUTOMATIC1111/stable-diffusion-webui"; DEF_BRANCH="master"; NAME="AUTOMATIC1111 Stable Diffusion WebUI" ;;
+  *) echo "Unknown engine '$ENGINE'. Use --engine forge  or  --engine a1111."; exit 1 ;;
+esac
+BRANCH="${OPENKATZEAI_IMAGE_VERSION:-$DEF_BRANCH}"
+
+echo "=== Installing the local image server ($NAME) ==="
 
 # 1. System packages: git and Python's venv module.
 NEEDED=""
@@ -38,20 +63,23 @@ else
   echo "[1/4] git and Python are present."
 fi
 
-# 2. Download or update Forge
-mkdir -p "$DATA"
+# 2. Download or update the chosen engine. If the folder holds a different engine, start fresh.
+mkdir -p "$(dirname "$DATA")"
+if [ -d "$DATA/.git" ] && [ "$(git -C "$DATA" remote get-url origin 2>/dev/null)" != "$REPO" ]; then
+  echo "[2/4] Switching engine - removing the previous install..."
+  rm -rf "$DATA"
+fi
 if [ -d "$DATA/.git" ]; then
-  echo "[2/4] Updating Forge..."
+  echo "[2/4] Updating $NAME..."
+  git -C "$DATA" fetch -q --depth 1 origin "$BRANCH"
+  git -C "$DATA" reset -q --hard FETCH_HEAD
 else
-  echo "[2/4] Downloading Forge..."
+  echo "[2/4] Downloading $NAME..."
   rm -rf "$DATA"
   git clone --depth 1 -b "$BRANCH" "$REPO" "$DATA"
 fi
-git -C "$DATA" fetch -q --depth 1 origin "$BRANCH"
-git -C "$DATA" reset -q --hard FETCH_HEAD
 
 # 3. Pick the right PyTorch for this computer (AMD/ROCm, NVIDIA/CUDA, or CPU) and write webui-user.sh.
-#    Forge's own webui.sh builds the private virtual environment and installs these on first start.
 echo "[3/4] Detecting your graphics card..."
 GPU="cpu"
 if command -v rocminfo >/dev/null 2>&1 || [ -d /opt/rocm ]; then
@@ -67,8 +95,6 @@ USERCFG="$DATA/webui-user.sh"
   echo "# Written by OpenKatzeAI's install-image.sh. Edit if you know what you are doing."
   echo "export COMMANDLINE_ARGS=\"--api --nowebui --skip-torch-cuda-test --port $PORT\""
   if [ "$GPU" = "amd" ]; then
-    # ROCm build of PyTorch. gfx1100 (RX 7900 XT/XTX) is supported by ROCm 5.7+; the override below
-    # helps on cards that ROCm does not yet recognise and is harmless on ones it does.
     echo "export TORCH_COMMAND=\"pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm6.2\""
     echo "export HSA_OVERRIDE_GFX_VERSION=\${HSA_OVERRIDE_GFX_VERSION:-11.0.0}"
   elif [ "$GPU" = "nvidia" ]; then
@@ -80,32 +106,52 @@ USERCFG="$DATA/webui-user.sh"
 } > "$USERCFG"
 chmod +x "$USERCFG" "$DATA/webui.sh" 2>/dev/null || true
 
-# Do the heavy first-time install now (PyTorch etc.), so the first image is not a long surprise.
-echo "[4/4] Installing PyTorch and Forge's packages (this downloads several GB and can take a while)..."
+# Optional: download a small starter model so there is something to generate with.
+MODELS="$DATA/models/Stable-diffusion"
+mkdir -p "$MODELS"
+have_model() { ls "$MODELS"/*.safetensors "$MODELS"/*.ckpt >/dev/null 2>&1; }
+if [ -z "$DOWNLOAD_MODEL" ] && [ -t 0 ] && ! have_model; then
+  printf "No model found. Download a small SD 1.5 starter model (~4 GB) now? [y/N] "
+  read -r ans; case "$ans" in y|Y|yes) DOWNLOAD_MODEL=1 ;; esac
+fi
+if [ -n "$DOWNLOAD_MODEL" ] && ! have_model; then
+  OUT="$MODELS/$(basename "$MODEL_URL")"
+  echo "      Downloading a starter model (this is several GB)..."
+  if curl -L -C - --fail -o "$OUT" "$MODEL_URL"; then
+    if [ "$(stat -c%s "$OUT" 2>/dev/null || echo 0)" -lt 104857600 ]; then
+      echo "      The downloaded file is suspiciously small; removing it. Add a model by hand instead."
+      rm -f "$OUT"
+    else
+      echo "      Model saved: $OUT"
+    fi
+  else
+    echo "      Could not download the model (the link may have changed). Add one by hand instead."
+    rm -f "$OUT" 2>/dev/null || true
+  fi
+fi
+
+# 4. Do the heavy first-time install now (PyTorch etc.), so the first image is not a long surprise.
+echo "[4/4] Installing PyTorch and the engine's packages (downloads several GB, can take a while)..."
 LOG="$DATA/install.log"
 if bash "$DATA/webui.sh" --skip-torch-cuda-test --exit >>"$LOG" 2>&1; then
   echo "      Done."
 else
   echo "      The first-time setup did not finish cleanly. The last lines of $LOG:"
   tail -n 20 "$LOG" || true
-  echo "      You can try starting it by hand to see the full error:"
-  echo "        cd \"$DATA\" && bash webui.sh"
+  echo "      You can try starting it by hand to see the full error:  cd \"$DATA\" && bash webui.sh"
 fi
 
-MODELS="$DATA/models/Stable-diffusion"
-mkdir -p "$MODELS"
 echo ""
 echo "=== Almost done ==="
-echo "Forge is installed. It starts and stops together with OpenKatzeAI once you turn on"
+echo "$NAME is installed. It starts and stops together with OpenKatzeAI once you turn on"
 echo "\"Run an image server for me\" under Settings -> Image generation."
 echo ""
-if ls "$MODELS"/*.safetensors "$MODELS"/*.ckpt >/dev/null 2>&1; then
+if have_model; then
   echo "A model is present:"
   ls -1 "$MODELS" | sed 's/^/  /'
 else
-  echo "You still need a model (a checkpoint). Put a .safetensors file here:"
+  echo "You still need a model (a checkpoint). Put a .safetensors file here, or re-run with --download-model:"
   echo "  $MODELS"
-  echo "For example an SDXL or SD 1.5 model from a site like civitai.com or huggingface.co."
   echo "Image generation will not work until at least one model is in that folder."
 fi
 echo ""

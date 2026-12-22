@@ -2510,7 +2510,7 @@ function drawImage(){
   const st = $("#imgManageStatus");
   if(imageCfg.manage){
     st.textContent = !imageCfg.managed_installed
-      ? "Not installed yet — in the OpenKatzeAI folder run:  bash install-image.sh  (then restart OpenKatzeAI)."
+      ? "Not installed yet — in the OpenKatzeAI folder run:  bash install-image.sh  (add --engine a1111 for AUTOMATIC1111, or --download-model for a starter model), then restart OpenKatzeAI."
       : imageCfg.managed_running ? "Installed and running." : "Installed. It starts with OpenKatzeAI; the first image can take a few minutes while it loads.";
   } else st.textContent = "";
 }

@@ -3,6 +3,18 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.32.0 – 22 December 2026
+
+**Image installer: pick the engine, optional starter model.**
+
+- `install-image.sh` now takes **`--engine forge`** (default) or **`--engine a1111`**
+  (AUTOMATIC1111), switching cleanly between them (and re-installing if you change
+  your mind). Both expose the same API, so OpenKatzeAI works with either.
+- **`--download-model`** optionally fetches a small SD 1.5 starter checkpoint
+  (~4 GB) so you can generate right away; without it the script tells you where to
+  drop your own. Interactively it asks first. Override the URL with
+  `OPENKATZEAI_IMAGE_MODEL_URL`.
+
 ## 1.31.0 – 22 December 2026
 
 **Run the image server for you (like the search engine).**
