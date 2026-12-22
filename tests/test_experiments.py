@@ -734,6 +734,19 @@ class DiffAndUndo(Base):
         with self.assertRaises(s.ToolError):
             s.undo_change(self.work, "never.txt")
 
+    def test_changes_list_and_undo_all(self):
+        with open(os.path.join(self.work, "x.txt"), "w") as f:
+            f.write("x1\n")
+        s.run_tool("edit_file", {"path": "x.txt", "old_text": "x1", "new_text": "x2"}, folder=self.work, mode="free")
+        s.run_tool("write_file", {"path": "y.txt", "content": "new\n"}, folder=self.work, mode="free")
+        changes = s.changes_list(self.work)
+        self.assertEqual({c["path"] for c in changes}, {"x.txt", "y.txt"})
+        res = s.undo_all(self.work)
+        self.assertEqual(set(res["undone"]), {"x.txt", "y.txt"})
+        self.assertEqual(open(os.path.join(self.work, "x.txt")).read(), "x1\n")   # reverted
+        self.assertFalse(os.path.exists(os.path.join(self.work, "y.txt")))        # new file removed
+        self.assertEqual(s.changes_list(self.work), [])                           # nothing left to undo
+
 
 class AgentImages(Base):
     """A background agent can be seeded with images, and keeps them across a restart."""
@@ -769,6 +782,17 @@ class AgentImages(Base):
         att = conv["messages"][0].get("attachments") or []
         self.assertTrue(any(a.get("kind") == "image" for a in att), "the image should show in the agent's conversation")
         self.assertNotIn("images", job)                    # the heavy image data is not kept in the job file
+
+    def test_steering_message_reaches_the_agent(self):
+        # Seed an inbox note before the loop builds its first message, then let the agent run.
+        info = s.agent_start({"goal": "agent test: write agent.txt", "model": QWEN, "minutes": 5,
+                              "folder": self.work, "mode": "free", "tools": self.TOOLS, "system": "You are a test."})
+        job = s.AGENTS[info["id"]]
+        job.setdefault("inbox", []).append("also create note.txt")
+        self.wait(job)
+        conv = s.conversation_read(job["id"])
+        self.assertTrue(any(m.get("_steer") and "note.txt" in (m.get("content") or "") for m in conv["messages"]),
+                        "the steering note should appear in the agent conversation")
 
 
 class McpClient(Base):

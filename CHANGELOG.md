@@ -3,6 +3,22 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.28.0 – 22 December 2026
+
+**Change history, run code from chat, and steer a running agent.**
+
+- **File changes panel** (command palette → "File changes (review & undo)"):
+  every file the model or an agent wrote, edited or patched and can still be
+  reverted, newest first, with Undo per file and **Undo all**. One backup per
+  file, kept locally.
+- **Run code from the chat.** Bash/shell and Python code blocks in an answer get
+  a **▶ Run** button that runs them in your work folder's command sandbox and
+  shows the output right under the block. It asks first for anything that looks
+  destructive, and needs a work folder set.
+- **Steer a running agent.** Each running agent now has a box to send it an extra
+  instruction or correction mid-run; the note enters its stream as your message
+  and it picks it up on the next step — no need to stop and restart.
+
 ## 1.27.0 – 22 December 2026
 
 **Images for background agents.**

@@ -58,6 +58,15 @@
 <div id="toast"></div>
 <div id="popup" class="popup" hidden></div>
 <dialog id="imageDialog"><img alt=""></dialog>
+
+<dialog id="changesDialog">
+  <div class="dhead"><h2>File changes</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <p class="explain">Files the model or an agent wrote, edited or patched and that can still be reverted. Each file keeps one backup — undo restores the version from just before its last change.</p>
+    <div id="changesList" style="margin-top:8px"></div>
+    <div class="row2" style="justify-content:flex-end;margin-top:10px"><button class="btn danger" id="changesAll" hidden>Undo all changes</button></div>
+  </div>
+</dialog>
 <dialog id="libraryDialog">
   <div class="dhead"><h2>Prompt library</h2><button data-close>×</button></div>
   <div class="dbody">

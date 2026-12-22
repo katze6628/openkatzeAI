@@ -290,11 +290,28 @@ function list(items){
   while(stack.length) out += `</li></${stack.pop().tag}>`;
   return out;
 }
+const RUN_LANGS = new Set(["bash", "sh", "shell", "zsh", "console", "python", "py", "python3"]);
 function codeBlock(code, lang){
   const l = (lang || "").toLowerCase();
   if(l === "mermaid" || l === "csv" || l === "tsv")
     return `<div class="rich" data-kind="${l}" data-src="${esc(code)}"></div>`;
-  return `<div class="code"><div class="code-head"><span>${esc(lang || "text")}</span><button data-copy>Copy</button></div><pre><code>${highlight(code, lang)}</code></pre></div>`;
+  const run = RUN_LANGS.has(l) ? `<button data-run="${l}" data-code="${esc(encodeURIComponent(code))}" title="Run this in your work folder (uses the command sandbox)">▶ Run</button>` : "";
+  return `<div class="code"><div class="code-head"><span>${esc(lang || "text")}</span>${run}<button data-copy>Copy</button></div><pre><code>${highlight(code, lang)}</code></pre><div class="runout" hidden></div></div>`;
+}
+async function runCode(btn){
+  if(!settings.folder){ toast("Set a work folder first so code can run in its sandbox."); return; }
+  const lang = btn.dataset.run, code = decodeURIComponent(btn.dataset.code || "");
+  const isPy = /^(python|py|python3)$/.test(lang);
+  const command = isPy ? "python3 - <<'OKAI_PY_EOF'\n" + code + "\nOKAI_PY_EOF" : code;
+  if(RISKY.test(command) && !confirm("This looks like it could change or delete things. Run it anyway?")) return;
+  const out = btn.closest(".code").querySelector(".runout");
+  out.hidden = false; out.textContent = "Running…"; btn.disabled = true;
+  try{
+    const r = await (await api("/app/tool", {method: "POST", body: JSON.stringify({name: "run_command", args: {command},
+      folder: settings.folder, mode: settings.mode, commandNetwork: !!settings.commandNetwork})})).json();
+    out.textContent = String(r.result || "(no output)");
+  }catch(e){ out.textContent = "Error: " + e.message; }
+  finally{ btn.disabled = false; }
 }
 
 /* After a finished answer is in the DOM: render maths, diagrams, CSV tables and make tables sortable. */
@@ -1065,6 +1082,7 @@ function fillMessage(d, m, i){
     const mdb = d.querySelector('[data-a="md"]'); if(mdb) mdb.onclick = () => saveText((current.title || "answer").replace(/[^\w.-]+/g, "-").slice(0, 60) + ".md", m.content || "");
   }
   d.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy(b.closest(".code").querySelector("code").textContent, b));
+  d.querySelectorAll("[data-run]").forEach(b => b.onclick = () => runCode(b));
 }
 function update(i){
   const d = $("#column").querySelector(`[data-i="${i}"]`);
@@ -1978,6 +1996,7 @@ function paletteCommands(){
     {label: "Switch theme (system → dark → light)", run: () => { settings.theme = settings.theme === "system" ? "dark" : settings.theme === "dark" ? "light" : "system"; saveSettings(); applyAppearance(); drawAppearance(); toast("Theme: " + settings.theme); }},
     {label: "Prompt library", run: () => openLibrary()},
     {label: "Projects", run: () => openSettings("secProjects")},
+    {label: "File changes (review & undo)", run: () => openChanges()},
     {label: "Documentation (knowledge base)", run: () => openSettings("secDocs")},
     {label: "Tool permissions", run: () => openSettings("secToolPerms")},
     {label: "Activity in this chat", run: () => openActivity()},
@@ -2051,6 +2070,35 @@ $("#libSave").onclick = async () => {
   libClearForm(); renderLibrary($("#libSearch").value); toast("Saved.");
 };
 $("#libraryBtn") && ($("#libraryBtn").onclick = openLibrary);
+
+let changesCache = [];
+async function openChanges(){
+  try{ changesCache = (await (await api("/app/changes")).json()).changes || []; }
+  catch(e){ toast(e.message); return; }
+  const el = $("#changesList");
+  el.innerHTML = changesCache.length ? changesCache.map((c, i) =>
+    `<div class="bk"><span><b>${esc(c.path)}</b><br><span class="explain" style="margin:0">${c.existed ? "edited" : "newly created"} · ${c.ts ? new Date(c.ts * 1000).toLocaleString() : ""}</span></span>`
+    + `<button class="btn small" data-undofile="${i}">Undo</button></div>`).join("")
+    : `<div class="empty">No undoable file changes. A change appears here after the model (or an agent) writes, edits or patches a file.</div>`;
+  $("#changesAll").hidden = !changesCache.length;
+  el.querySelectorAll("[data-undofile]").forEach(b => b.onclick = async () => {
+    const c = changesCache[Number(b.dataset.undofile)]; if(!c) return;
+    try{
+      const r = await (await api("/app/undo", {method: "POST", body: JSON.stringify({folder: c.base || "", path: c.path})})).json();
+      if(r.error) throw new Error(r.error);
+      toast(r.result || "Undone."); drawMessages(); openChanges();
+    }catch(e){ toast("Undo failed: " + e.message); }
+  });
+  $("#changesDialog").showModal();
+}
+$("#changesAll") && ($("#changesAll").onclick = async () => {
+  if(!confirm("Undo the last change to every file listed here?")) return;
+  try{
+    const r = await (await api("/app/changes", {method: "POST", body: JSON.stringify({action: "undo_all"})})).json();
+    toast(`Reverted ${(r.undone || []).length} file(s)` + ((r.failed || []).length ? `, ${r.failed.length} failed` : "") + ".", 6000);
+    drawMessages(); openChanges();
+  }catch(e){ toast(e.message); }
+});
 
 function downloadLastAnswer(){
   if(!current) return;
@@ -2688,6 +2736,10 @@ function agentCardsHtml(){
         + `<button class="btn" data-approve="${esc(a.id)}">Approve</button>`
         + `<button class="btn danger" data-deny="${esc(a.id)}">Deny</button></div>`;
     }
+    if(running.has(a.status)){
+      body += `<div class="agentask"><input class="agentsay" data-say="${esc(a.id)}" placeholder="Steer the agent (extra instruction, correction)…">`
+        + `<button class="btn" data-sendsay="${esc(a.id)}">Send</button></div>`;
+    }
     const ch = a.changes || {};
     const nch = (ch.added || []).length + (ch.changed || []).length + (ch.removed || []).length;
     let btns = running.has(a.status) ? `<button class="btn" data-id="${esc(a.id)}">Stop</button>`
@@ -2714,6 +2766,13 @@ function bindAgentHandlers(extra){
     if(!answer){ toast("Type an answer first."); return; }
     await api(`/app/agents/${b.dataset.sendans}/answer`, {method: "POST", body: JSON.stringify({answer})}).catch(e => toast(e.message));
     loadExperiments();
+  });
+  extra.querySelectorAll("[data-sendsay]").forEach(b => b.onclick = async () => {
+    const inp = extra.querySelector(`[data-say="${CSS.escape(b.dataset.sendsay)}"]`);
+    const text = inp ? inp.value.trim() : "";
+    if(!text){ toast("Type a message for the agent first."); return; }
+    try{ await (await api(`/app/agents/${b.dataset.sendsay}/say`, {method: "POST", body: JSON.stringify({text})})).json(); if(inp) inp.value = ""; toast("Sent to the agent — it picks this up on its next step.", 5000); }
+    catch(e){ toast(e.message); }
   });
   extra.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => { await api(`/app/agents/${b.dataset.approve}/approve`, {method: "POST", body: JSON.stringify({approve: true})}).catch(e => toast(e.message)); loadExperiments(); });
   extra.querySelectorAll("[data-deny]").forEach(b => b.onclick = async () => { await api(`/app/agents/${b.dataset.deny}/approve`, {method: "POST", body: JSON.stringify({approve: false})}).catch(e => toast(e.message)); loadExperiments(); });

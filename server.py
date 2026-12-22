@@ -531,6 +531,42 @@ def undo_change(base, path):
     return msg
 
 
+def changes_list(base=None):
+    """Every file that still has an undoable backup, newest first (optionally only within one folder)."""
+    out = []
+    want = os.path.abspath(base) if base else None
+    try:
+        names = os.listdir(_history_dir())
+    except OSError:
+        return out
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(_history_dir(), n), encoding="utf-8") as f:
+                rec = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if want and rec.get("base") != want:
+            continue
+        out.append({"base": rec.get("base", ""), "path": rec.get("path", ""),
+                    "existed": bool(rec.get("existed")), "ts": rec.get("ts", 0)})
+    out.sort(key=lambda x: x["ts"], reverse=True)
+    return out
+
+
+def undo_all(base=None):
+    """Undo the last change to every file that still has a backup (optionally only within one folder)."""
+    done, failed = [], []
+    for c in changes_list(base):
+        try:
+            undo_change(c["base"], c["path"])
+            done.append(c["path"])
+        except ToolError:
+            failed.append(c["path"])
+    return {"undone": done, "failed": failed}
+
+
 def tool_write_file(base, args):
     path = args.get("path")
     if not path:
@@ -2683,7 +2719,7 @@ def agent_start(req):
            "num_ctx": int(req.get("num_ctx") or 16384), "think": req.get("think") is True,
            "system": str(req.get("system") or ""), "tools": tools, "plan": "", "summary": "", "question": "",
            "tokens_in": 0, "tokens_out": 0, "parent": str(req.get("parent") or ""), "children": [],
-           "tasks": [], "pending": None, "changes": None, "images": images}
+           "tasks": [], "pending": None, "changes": None, "images": images, "inbox": []}
     AGENTS[cid] = job
     agent_persist(job)
     exp_log("Agent started", f"{goal[:200]} · {model} · {minutes} min")
@@ -3083,6 +3119,15 @@ def agent_loop(job, resume=False):
         if time.time() > job["deadline"]:
             job.update(status="time is up", note="The time limit was reached.")
             break
+        inbox = job.get("inbox") or []
+        if inbox:
+            # Steering: notes you send to the agent while it runs become your instructions in its stream.
+            job["inbox"] = []
+            for note in inbox:
+                msgs.append({"role": "user", "content": note})
+                conv["messages"].append({"role": "user", "content": note, "_steer": True})
+            idle = 0
+            save()
         if offline() and any(t.get("function", {}).get("name") in ("web_search", "fetch_url") for t in job["tools"]):
             pass                                         # web tools refuse by themselves while offline
         body = {"model": job["model"], "messages": msgs, "stream": False, "keep_alive": "30m",
@@ -3727,6 +3772,9 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"prompts": prompts_load()})
         if url.path == "/app/docs":
             return self._json(200, docs_status())
+        if url.path == "/app/changes":
+            folder = urllib.parse.parse_qs(url.query).get("folder", [""])[0]
+            return self._json(200, {"changes": changes_list(folder or None)})
         if url.path == "/app/mcp":
             return self._json(200, mcp_status())
         if url.path == "/app/conversations":
@@ -3848,6 +3896,14 @@ class Handler(SimpleHTTPRequestHandler):
             if not isinstance(req, dict) or not req.get("path"):
                 raise ToolError("Give the folder and path of the file to undo.")
             return self._json(200, {"result": undo_change(req.get("folder") or "", req.get("path"))})
+        if self.path == "/app/changes":
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict) or req.get("action") != "undo_all":
+                raise ToolError("Unknown changes action.")
+            return self._json(200, undo_all(req.get("folder") or None))
         if self.path == "/app/docs":
             try:
                 req = json.loads(self._body() or b"{}")
@@ -3924,6 +3980,18 @@ class Handler(SimpleHTTPRequestHandler):
                 if not job:
                     raise ToolError("No such agent.")
                 job["answer"] = str(req.get("answer") or "")
+                return self._json(200, agent_public(job))
+            if self.path.startswith("/app/agents/") and self.path.endswith("/say"):
+                job = AGENTS.get(self.path.split("/")[3])
+                if not job:
+                    raise ToolError("No such agent.")
+                if job.get("status") not in ("running", "waiting", "planned"):
+                    raise ToolError("This agent is no longer running.")
+                text = str(req.get("text") or "").strip()
+                if not text:
+                    raise ToolError("Give a message to send to the agent.")
+                job.setdefault("inbox", []).append(text[:4000])
+                agent_persist(job)
                 return self._json(200, agent_public(job))
             if self.path.startswith("/app/agents/") and self.path.endswith("/approve"):
                 job = AGENTS.get(self.path.split("/")[3])

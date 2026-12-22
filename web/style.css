@@ -111,9 +111,12 @@ header{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1
 .content th,.content td{border:1px solid var(--border);padding:6px 10px;text-align:left;vertical-align:top}
 .content th{background:var(--surface2)}
 .code{margin:0 0 .8em;border-radius:10px;overflow:hidden;background:var(--code)}
-.code-head{display:flex;align-items:center;justify-content:space-between;padding:4px 6px 4px 12px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)}
+.code-head{display:flex;align-items:center;gap:6px;padding:4px 6px 4px 12px;font-size:12px;color:var(--muted);border-bottom:1px solid var(--border)}
+.code-head>span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .code-head button{font-size:12px;color:var(--muted);padding:2px 8px;border-radius:6px}
 .code-head button:hover{background:var(--surface)}
+.code-head button[data-run]{color:var(--accent)}
+.runout{border-top:1px solid var(--border);padding:8px 12px;font:12.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto;color:var(--text)}
 .code pre{padding:12px 14px;overflow:auto;margin:0}
 .code pre code{background:none;padding:0;font:13.5px/1.5 var(--mono)}
 .hk{font-weight:700}.hc{color:var(--muted);font-style:italic}.hs{color:var(--muted)}
