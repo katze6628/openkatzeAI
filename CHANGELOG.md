@@ -3,6 +3,22 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.33.0 – 22 December 2026
+
+**ComfyUI support for image generation.**
+
+- Image generation now has a third API style: **ComfyUI**. Point it at your local
+  ComfyUI (default port 8188) and OpenKatzeAI runs a standard text-to-image
+  workflow on it — submit, wait, fetch the result — all locally. Set the exact
+  checkpoint name as the model, or leave it blank to use the first one ComfyUI
+  has. Test connection lists ComfyUI's checkpoints.
+
+(Note: the two other ideas from this round — managing models from the UI, and
+searching across all conversations — already exist. Models: Settings shows your
+installed models with Use/Delete and a download box with a progress bar, plus the
+first-start wizard. Search: the sidebar search box searches titles and message
+text, with a toggle for meaning-based search, and Ctrl/⌘+K jumps to it.)
+
 ## 1.32.0 – 22 December 2026
 
 **Image installer: pick the engine, optional starter model.**

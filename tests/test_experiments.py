@@ -866,6 +866,53 @@ class ImageGen(Base):
         self.assertTrue(r["ok"])
         self.assertIn("test-sd", r["models"])
 
+    def _serve_comfy(self):
+        png = base64.b64decode(self.PNG)
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _json(self, obj):
+                body = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path.startswith("/object_info"):
+                    self._json({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["test.safetensors"]]}}}})
+                elif self.path.startswith("/history/"):
+                    self._json({"pid1": {"outputs": {"9": {"images": [{"filename": "x.png", "subfolder": "", "type": "output"}]}}}})
+                elif self.path.startswith("/view"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(png)))
+                    self.end_headers()
+                    self.wfile.write(png)
+                else:
+                    self._json({})
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self._json({"prompt_id": "pid1"})
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def test_comfyui_generate_and_probe(self):
+        port = self._serve_comfy()
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui"})
+        res = s.image_generate("a red cube")
+        self.assertEqual(len(res["images"]), 1)
+        self.assertTrue(s.image_bytes(res["images"][0]["id"]).startswith(b"\x89PNG"))
+        r = s.image_probe()
+        self.assertIn("test.safetensors", r["models"])
+
     def test_cloud_endpoint_is_refused(self):
         s.image_config_save({"enabled": True, "endpoint": "https://images.example.com", "api": "a1111"})
         with self.assertRaises(s.ToolError):

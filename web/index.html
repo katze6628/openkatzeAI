@@ -304,12 +304,12 @@
 
     <details class="section" id="secImage">
       <summary>Image generation</summary>
-      <p class="explain">Generate images with a Stable-Diffusion server running on this computer (or your local network) — nothing is sent to a cloud service. Works with the AUTOMATIC1111 / Forge API, or any OpenAI-compatible local image server. ComfyUI is not supported yet.</p>
+      <p class="explain">Generate images with a Stable-Diffusion server running on this computer (or your local network) — nothing is sent to a cloud service. Works with AUTOMATIC1111 / Forge, ComfyUI (default port 8188), or any OpenAI-compatible local image server. For ComfyUI, optionally set the exact checkpoint name as the model.</p>
       <label class="inline"><input type="checkbox" id="imgEnabled"> Enable image generation</label>
       <label class="inline" style="margin-top:6px"><input type="checkbox" id="imgManage"> Run an image server for me (start/stop it with OpenKatzeAI, like the search engine)</label>
       <p class="explain" id="imgManageStatus" style="margin:4px 0 0"></p>
       <div class="row2" id="imgEndpointRow" style="margin-top:8px"><input id="imgEndpoint" placeholder="http://127.0.0.1:7860" style="flex:1">
-        <select id="imgApi"><option value="a1111">AUTOMATIC1111 / Forge</option><option value="openai">OpenAI-compatible</option></select></div>
+        <select id="imgApi"><option value="a1111">AUTOMATIC1111 / Forge</option><option value="comfyui">ComfyUI</option><option value="openai">OpenAI-compatible</option></select></div>
       <div class="row2" style="margin-top:8px">
         <label class="mini">Steps <input id="imgSteps" type="number" min="1" max="150" style="width:70px"></label>
         <label class="mini">Width <input id="imgW" type="number" min="64" max="2048" step="64" style="width:80px"></label>

@@ -1229,8 +1229,10 @@ def _image_post(url, payload, timeout=300):
 def image_probe():
     cfg = image_config_load()
     url, api = _image_target(cfg)
-    path = "/sdapi/v1/sd-models" if api == "a1111" else "/v1/models"
     try:
+        if api == "comfyui":
+            return {"ok": True, "models": _comfy_models(url)[:50]}
+        path = "/sdapi/v1/sd-models" if api == "a1111" else "/v1/models"
         req = urllib.request.Request(url + path, headers={"Accept": "application/json"})
         with _opener.open(req, timeout=10) as r:
             data = json.loads(r.read().decode("utf-8", "replace"))
@@ -1241,6 +1243,72 @@ def image_probe():
         return {"ok": True, "models": [n for n in names if n]}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+def _comfy_get(url, path, timeout=15):
+    req = urllib.request.Request(url + path, headers={"Accept": "application/json"})
+    with _opener.open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _comfy_models(url):
+    """The checkpoint names ComfyUI knows about (from its node description)."""
+    try:
+        info = _comfy_get(url, "/object_info/CheckpointLoaderSimple")
+        opts = info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+        return [o for o in opts if o]
+    except (KeyError, IndexError, TypeError, ValueError, urllib.error.URLError, OSError):
+        return []
+
+
+def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampler):
+    """Run a standard text-to-image workflow on a local ComfyUI server and return the images as base64."""
+    ckpt = model or (_comfy_models(url)[:1] or [""])[0]
+    if not ckpt:
+        raise ToolError("ComfyUI has no checkpoint. Put a model in ComfyUI's models/checkpoints folder, or set "
+                        "its exact name in Settings → Image generation.")
+    graph = {
+        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
+        "5": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": n}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 1]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["4", 1]}},
+        "3": {"class_type": "KSampler", "inputs": {"seed": secrets.randbelow(2**53), "steps": steps, "cfg": 7.0,
+              "sampler_name": sampler or "euler", "scheduler": "normal", "denoise": 1.0,
+              "model": ["4", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0]}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "openkatzeai", "images": ["8", 0]}},
+    }
+    client_id = secrets.token_hex(8)
+    res = _image_post(url + "/prompt", {"prompt": graph, "client_id": client_id}, timeout=30)
+    pid = res.get("prompt_id")
+    if not pid:
+        raise ToolError("ComfyUI did not accept the workflow: " + json.dumps(res)[:300])
+    end = time.time() + 300
+    hist = {}
+    while time.time() < end:
+        try:
+            hist = _comfy_get(url, "/history/" + pid).get(pid) or {}
+        except (urllib.error.URLError, OSError, ValueError):
+            hist = {}
+        if hist.get("outputs"):
+            break
+        time.sleep(1.5)
+    images = []
+    for node in (hist.get("outputs") or {}).values():
+        for im in node.get("images") or []:
+            if im.get("type") == "temp":
+                continue
+            qs = urllib.parse.urlencode({"filename": im.get("filename", ""),
+                                         "subfolder": im.get("subfolder", ""), "type": im.get("type", "output")})
+            try:
+                with _opener.open(urllib.request.Request(url + "/view?" + qs), timeout=30) as r:
+                    images.append(base64.b64encode(r.read()).decode())
+            except (urllib.error.URLError, OSError):
+                continue
+    if not images:
+        raise ToolError("ComfyUI finished but returned no image (it may still be loading the model, or the "
+                        "workflow failed). Check the ComfyUI window.")
+    return images
 
 
 def _img_store():
@@ -1269,6 +1337,8 @@ def image_generate(prompt, opts=None):
             body["sampler_name"] = cfg["sampler"]
         data = _image_post(url + "/sdapi/v1/txt2img", body)
         b64s = data.get("images") or []
+    elif api == "comfyui":
+        b64s = _comfy_generate(url, prompt, negative, width, height, steps, n, cfg.get("model"), cfg.get("sampler"))
     else:                                                # OpenAI-compatible (LocalAI and similar), local only
         body = {"prompt": prompt, "n": n, "size": f"{width}x{height}", "response_format": "b64_json"}
         if cfg.get("model"):
