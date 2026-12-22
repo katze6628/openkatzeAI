@@ -493,46 +493,71 @@ def _unified_diff(path, before, after, limit=120):
     return "\n\n```diff\n" + body + "\n```"
 
 
-def _record_change(base, path, before, after, existed):
-    """Keep one backup of the previous content per file so the last change can be undone."""
-    try:
-        private_dir(_history_dir())
-        rec = {"base": os.path.abspath(base or ""), "path": str(path), "before": before,
-               "existed": bool(existed), "ts": time.time()}
-        safe_write(os.path.join(_history_dir(), _change_key(base, path) + ".json"),
-                   json.dumps(rec, ensure_ascii=False), private=True)
-    except (OSError, ToolError, ValueError):
-        pass
-    return _unified_diff(path, before if existed else "", after)
+HISTORY_MAX_STEPS = 25          # how many undo steps are kept per file
 
 
-def undo_change(base, path):
-    """Restore a file to the version kept before the most recent write/edit/patch in this folder."""
+def _history_load(base, path):
+    """Load a file's change record, upgrading the old single-backup format to the version stack."""
     fp = os.path.join(_history_dir(), _change_key(base, path) + ".json")
     try:
         with open(fp, encoding="utf-8") as f:
             rec = json.load(f)
     except (OSError, ValueError):
-        raise ToolError("No earlier version of this file was saved, so there is nothing to undo.")
-    target = inside(base, path)
-    if rec.get("existed"):
-        safe_write(target, rec.get("before") or "")
-        msg = f"Reverted {path} to the version before the last change."
-    else:
-        try:
-            os.remove(target)
-        except OSError:
-            pass
-        msg = f"Removed {path} (it had just been created)."
+        return fp, None
+    if "versions" not in rec:                            # old format: one "before"/"existed" pair
+        rec = {"base": rec.get("base", ""), "path": rec.get("path", ""),
+               "versions": [{"content": rec.get("before") or "", "existed": bool(rec.get("existed")),
+                             "ts": rec.get("ts", 0)}]}
+    return fp, rec
+
+
+def _record_change(base, path, before, after, existed):
+    """Push the previous content onto this file's undo stack, so each change can be stepped back."""
     try:
-        os.remove(fp)
+        private_dir(_history_dir())
+        fp, rec = _history_load(base, path)
+        if not rec:
+            rec = {"base": os.path.abspath(base or ""), "path": str(path), "versions": []}
+        rec["versions"].append({"content": before if existed else "", "existed": bool(existed), "ts": time.time()})
+        rec["versions"] = rec["versions"][-HISTORY_MAX_STEPS:]
+        safe_write(fp, json.dumps(rec, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+    return _unified_diff(path, before if existed else "", after)
+
+
+def _restore_version(base, path, v):
+    target = inside(base, path)
+    if v.get("existed"):
+        safe_write(target, v.get("content") or "")
+        return f"Reverted {path}."
+    try:
+        os.remove(target)
     except OSError:
         pass
-    return msg
+    return f"Removed {path} (it did not exist at that point)."
+
+
+def undo_change(base, path):
+    """Step one change back: restore the file to the version kept before its most recent change."""
+    fp, rec = _history_load(base, path)
+    if not rec or not rec.get("versions"):
+        raise ToolError("No earlier version of this file was saved, so there is nothing to undo.")
+    v = rec["versions"].pop()
+    msg = _restore_version(base, path, v)
+    left = len(rec["versions"])
+    try:
+        if left:
+            safe_write(fp, json.dumps(rec, ensure_ascii=False), private=True)
+        else:
+            os.remove(fp)
+    except (OSError, ToolError):
+        pass
+    return msg + (f" {left} earlier change(s) can still be undone." if left else "")
 
 
 def changes_list(base=None):
-    """Every file that still has an undoable backup, newest first (optionally only within one folder)."""
+    """Every file with an undo stack, newest first; `steps` is how many changes can be stepped back."""
     out = []
     want = os.path.abspath(base) if base else None
     try:
@@ -544,24 +569,36 @@ def changes_list(base=None):
             continue
         try:
             with open(os.path.join(_history_dir(), n), encoding="utf-8") as f:
-                rec = json.load(f)
+                raw = json.load(f)
         except (OSError, ValueError):
             continue
-        if want and rec.get("base") != want:
+        versions = raw.get("versions") or ([{"content": raw.get("before") or "", "existed": bool(raw.get("existed")),
+                                              "ts": raw.get("ts", 0)}] if "before" in raw else [])
+        if not versions:
             continue
-        out.append({"base": rec.get("base", ""), "path": rec.get("path", ""),
-                    "existed": bool(rec.get("existed")), "ts": rec.get("ts", 0)})
+        if want and raw.get("base") != want:
+            continue
+        out.append({"base": raw.get("base", ""), "path": raw.get("path", ""),
+                    "existed": bool(versions[0].get("existed")), "steps": len(versions),
+                    "ts": versions[-1].get("ts", 0)})
     out.sort(key=lambda x: x["ts"], reverse=True)
     return out
 
 
 def undo_all(base=None):
-    """Undo the last change to every file that still has a backup (optionally only within one folder)."""
+    """Revert every tracked file all the way to how it was before its first recorded change."""
     done, failed = [], []
     for c in changes_list(base):
+        fp, rec = _history_load(c["base"], c["path"])
+        if not rec or not rec.get("versions"):
+            continue
         try:
-            undo_change(c["base"], c["path"])
+            _restore_version(c["base"], c["path"], rec["versions"][0])    # oldest = pre-session state
             done.append(c["path"])
+            try:
+                os.remove(fp)
+            except OSError:
+                pass
         except ToolError:
             failed.append(c["path"])
     return {"undone": done, "failed": failed}

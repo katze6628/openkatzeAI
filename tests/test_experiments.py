@@ -734,6 +734,30 @@ class DiffAndUndo(Base):
         with self.assertRaises(s.ToolError):
             s.undo_change(self.work, "never.txt")
 
+    def test_multi_step_undo(self):
+        p = os.path.join(self.work, "m.txt")
+        with open(p, "w") as f:
+            f.write("v0\n")
+        s.run_tool("edit_file", {"path": "m.txt", "old_text": "v0", "new_text": "v1"}, folder=self.work, mode="free")
+        s.run_tool("edit_file", {"path": "m.txt", "old_text": "v1", "new_text": "v2"}, folder=self.work, mode="free")
+        self.assertEqual(open(p).read(), "v2\n")
+        c = next(c for c in s.changes_list(self.work) if c["path"] == "m.txt")
+        self.assertEqual(c["steps"], 2)
+        s.undo_change(self.work, "m.txt")                 # v2 -> v1
+        self.assertEqual(open(p).read(), "v1\n")
+        s.undo_change(self.work, "m.txt")                 # v1 -> v0
+        self.assertEqual(open(p).read(), "v0\n")
+        self.assertEqual([c for c in s.changes_list(self.work) if c["path"] == "m.txt"], [])
+
+    def test_undo_all_reverts_to_pre_session(self):
+        p = os.path.join(self.work, "k.txt")
+        with open(p, "w") as f:
+            f.write("orig\n")
+        s.run_tool("edit_file", {"path": "k.txt", "old_text": "orig", "new_text": "a"}, folder=self.work, mode="free")
+        s.run_tool("edit_file", {"path": "k.txt", "old_text": "a", "new_text": "b"}, folder=self.work, mode="free")
+        s.undo_all(self.work)
+        self.assertEqual(open(p).read(), "orig\n")         # all the way back, not one step
+
     def test_changes_list_and_undo_all(self):
         with open(os.path.join(self.work, "x.txt"), "w") as f:
             f.write("x1\n")

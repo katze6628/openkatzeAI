@@ -3,6 +3,19 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.29.0 – 22 December 2026
+
+**Multi-step undo, and a stop button for run.**
+
+- **Undo now goes back more than one step.** Each file keeps a stack of up to 25
+  previous versions, so you can step a file back change by change. The File
+  changes panel shows how many undo steps each file has; **Undo** steps back once,
+  and **Undo all** reverts every file all the way to how it was before its first
+  change this session.
+- **Stop a running command.** The ▶ Run button on a code block turns into a
+  ■ Stop button while the command runs, so a long or stuck command can be ended
+  on the spot.
+
 ## 1.28.0 – 22 December 2026
 
 **Change history, run code from chat, and steer a running agent.**

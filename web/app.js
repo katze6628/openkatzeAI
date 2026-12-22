@@ -305,13 +305,17 @@ async function runCode(btn){
   const command = isPy ? "python3 - <<'OKAI_PY_EOF'\n" + code + "\nOKAI_PY_EOF" : code;
   if(RISKY.test(command) && !confirm("This looks like it could change or delete things. Run it anyway?")) return;
   const out = btn.closest(".code").querySelector(".runout");
-  out.hidden = false; out.textContent = "Running…"; btn.disabled = true;
+  out.hidden = false; out.textContent = "Running…";
+  const ac = new AbortController(), label = btn.textContent;
+  let stopped = false;
+  btn.textContent = "■ Stop";
+  btn.onclick = async () => { stopped = true; btn.textContent = "Stopping…"; try{ await api("/app/stop", {method: "POST"}); }catch{} ac.abort(); };
   try{
-    const r = await (await api("/app/tool", {method: "POST", body: JSON.stringify({name: "run_command", args: {command},
+    const r = await (await api("/app/tool", {method: "POST", signal: ac.signal, body: JSON.stringify({name: "run_command", args: {command},
       folder: settings.folder, mode: settings.mode, commandNetwork: !!settings.commandNetwork})})).json();
     out.textContent = String(r.result || "(no output)");
-  }catch(e){ out.textContent = "Error: " + e.message; }
-  finally{ btn.disabled = false; }
+  }catch(e){ out.textContent = stopped ? "Stopped." : "Error: " + e.message; }
+  finally{ btn.textContent = label; btn.onclick = () => runCode(btn); }
 }
 
 /* After a finished answer is in the DOM: render maths, diagrams, CSV tables and make tables sortable. */
@@ -2077,8 +2081,8 @@ async function openChanges(){
   catch(e){ toast(e.message); return; }
   const el = $("#changesList");
   el.innerHTML = changesCache.length ? changesCache.map((c, i) =>
-    `<div class="bk"><span><b>${esc(c.path)}</b><br><span class="explain" style="margin:0">${c.existed ? "edited" : "newly created"} · ${c.ts ? new Date(c.ts * 1000).toLocaleString() : ""}</span></span>`
-    + `<button class="btn small" data-undofile="${i}">Undo</button></div>`).join("")
+    `<div class="bk"><span><b>${esc(c.path)}</b><br><span class="explain" style="margin:0">${c.existed ? "edited" : "newly created"} · ${c.steps} undo step${c.steps === 1 ? "" : "s"}${c.ts ? " · " + new Date(c.ts * 1000).toLocaleString() : ""}</span></span>`
+    + `<button class="btn small" data-undofile="${i}">Undo ${c.steps > 1 ? "1 step" : ""}</button></div>`).join("")
     : `<div class="empty">No undoable file changes. A change appears here after the model (or an agent) writes, edits or patches a file.</div>`;
   $("#changesAll").hidden = !changesCache.length;
   el.querySelectorAll("[data-undofile]").forEach(b => b.onclick = async () => {
