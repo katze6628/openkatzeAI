@@ -2780,6 +2780,12 @@ let agentMode = false;
 $("#agentBtn").onclick = () => { agentMode = !agentMode; drawExperiments(); toast(agentMode ? "Agent mode: your next message becomes a goal for a background agent." : "Agent mode off."); };
 function openAgentDialog(text){
   $("#agentGoal").value = text;
+  const imgs = (pending || []).filter(x => x.kind === "image" && x.url);
+  const note = $("#agentImgNote");
+  if(note){
+    note.hidden = !imgs.length;
+    if(imgs.length) note.textContent = `${imgs.length} image(s) attached will be given to the agent` + (can(settings.model, "vision") ? "." : " — but the current model can't see images.");
+  }
   $("#agentDialog").showModal();
 }
 $("#agentUnit").onchange = () => {};
@@ -2793,10 +2799,12 @@ $("#agentStart").onclick = async () => {
   const infoModel = settings.model;                 // the system prompt/ctx are model-independent enough
   await getInfo(infoModel);
   const withTools = auto ? true : can(infoModel, "tools");
+  const imgs = (pending || []).filter(x => x.kind === "image" && x.url).map(x => x.url);
   const payload = {goal, model, minutes,
     folder: settings.folder, mode: settings.mode, commandNetwork: !!settings.commandNetwork, searxng: settings.searxng,
     num_ctx: numCtx(infoModel), think: can(infoModel, "thinking") && thinkOn(infoModel),
     system: systemPrompt(withTools, infoModel), tools: withTools ? toolList() : []};
+  if(imgs.length && can(infoModel, "vision")) payload.images = imgs;
   try{
     if(every >= 5){
       payload.every_minutes = every;
@@ -2809,7 +2817,7 @@ $("#agentStart").onclick = async () => {
     if(every > 0 && every < 5){ toast("The shortest repeat interval is 5 minutes."); return; }
     const job = await (await api("/app/agents", {method: "POST", body: JSON.stringify(payload)})).json();
     $("#agentDialog").close();
-    $("#input").value = ""; autosize();
+    $("#input").value = ""; pending = []; drawPending(); autosize();
     agentMode = false; drawExperiments();
     toast(`Agent started (time limit ${minutes} minute(s)). Its work appears as a conversation; you can close this page.`, 8000);
     await loadExperiments(); await loadIndex();

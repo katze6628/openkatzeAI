@@ -735,6 +735,42 @@ class DiffAndUndo(Base):
             s.undo_change(self.work, "never.txt")
 
 
+class AgentImages(Base):
+    """A background agent can be seeded with images, and keeps them across a restart."""
+    TOOLS = BackgroundAgents.TOOLS
+
+    def setUp(self):
+        super().setUp()
+        s.set_experiment("agent", True)
+
+    def wait(self, job, seconds=20):
+        for _ in range(seconds * 10):
+            if job["status"] != "running":
+                return
+            time.sleep(0.1)
+
+    def test_conv_to_msgs_carries_image_attachments(self):
+        conv = {"messages": [
+            {"role": "user", "content": "look at this", "attachments": [
+                {"kind": "image", "url": "data:image/png;base64,QUJD"},
+                {"kind": "text", "name": "notes", "text": "ignore"}]},
+            {"role": "assistant", "content": "ok"}]}
+        out = s._conv_to_msgs(conv)
+        self.assertEqual(out[0]["images"], ["QUJD"])       # stripped of the data: prefix, for Ollama
+        self.assertNotIn("images", out[1])
+
+    def test_start_keeps_images_in_conversation_not_job(self):
+        info = s.agent_start({"goal": "agent test: write agent.txt", "model": QWEN, "minutes": 5,
+                              "folder": self.work, "mode": "free", "tools": self.TOOLS, "system": "You are a test.",
+                              "images": ["data:image/png;base64,QUJD"]})
+        job = s.AGENTS[info["id"]]
+        self.wait(job)
+        conv = s.conversation_read(job["id"])
+        att = conv["messages"][0].get("attachments") or []
+        self.assertTrue(any(a.get("kind") == "image" for a in att), "the image should show in the agent's conversation")
+        self.assertNotIn("images", job)                    # the heavy image data is not kept in the job file
+
+
 class McpClient(Base):
     """External tool servers (MCP): connect to a local server over stdio and use its tools."""
     def setUp(self):

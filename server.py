@@ -2482,6 +2482,9 @@ def _conv_to_msgs(conv):
         if mm.get("_error"):
             continue
         msg = {"role": mm.get("role"), "content": mm.get("content") or ""}
+        imgs = [a.get("url") for a in (mm.get("attachments") or []) if a.get("kind") == "image" and a.get("url")]
+        if imgs:
+            msg["images"] = [u.split(",", 1)[1] if "," in u else u for u in imgs]
         if mm.get("tool_calls"):
             msg["tool_calls"] = mm["tool_calls"]
         if mm.get("role") == "tool" and mm.get("tool_name"):
@@ -2662,6 +2665,7 @@ def agent_start(req):
     if len([a for a in AGENTS.values() if a.get("status") in ("running", "waiting", "planned")]) >= AGENT_MAX_TOTAL:
         raise ToolError("Too many agents are running; stop some first.")
     tools = req.get("tools") if isinstance(req.get("tools"), list) else []
+    images = [u for u in (req.get("images") or []) if isinstance(u, str) and u][:4]
     helper = str(req.get("helper_model") or "")
     if model.lower() == "auto":                          # model routing: pick the best installed model
         mods = models_detailed()
@@ -2679,7 +2683,7 @@ def agent_start(req):
            "num_ctx": int(req.get("num_ctx") or 16384), "think": req.get("think") is True,
            "system": str(req.get("system") or ""), "tools": tools, "plan": "", "summary": "", "question": "",
            "tokens_in": 0, "tokens_out": 0, "parent": str(req.get("parent") or ""), "children": [],
-           "tasks": [], "pending": None, "changes": None}
+           "tasks": [], "pending": None, "changes": None, "images": images}
     AGENTS[cid] = job
     agent_persist(job)
     exp_log("Agent started", f"{goal[:200]} · {model} · {minutes} min")
@@ -3036,10 +3040,18 @@ def agent_loop(job, resume=False):
         conv["messages"].append({"role": "user", "content": "(Restarted; continuing.)", "_nudge": True})
         pin = 1
     else:
-        msgs = [{"role": "system", "content": system}, {"role": "user", "content": job["goal"]}]
+        imgs = job.get("images") or []
+        b64 = [u.split(",", 1)[1] if "," in u else u for u in imgs]
+        seed = {"role": "user", "content": job["goal"]}
+        first = {"role": "user", "content": job["goal"]}
+        if b64:
+            seed["images"] = b64
+            first["attachments"] = [{"name": f"image{i + 1}.png", "kind": "image", "url": u} for i, u in enumerate(imgs)]
+        msgs = [{"role": "system", "content": system}, seed]
         conv = {"id": job["id"], "title": "Agent: " + job["goal"][:60], "titleSet": True, "agent": True,
                 "folder": job["folder"], "model": job["model"], "updated": int(time.time() * 1000),
-                "messages": [{"role": "user", "content": job["goal"]}]}
+                "messages": [first]}
+    job.pop("images", None)                              # kept in the conversation (for display and resume), not in the job file
 
     def save(note=None):
         conv["updated"] = int(time.time() * 1000)

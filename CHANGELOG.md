@@ -3,6 +3,18 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.27.0 – 22 December 2026
+
+**Images for background agents.**
+
+- A background agent can now be given images with its goal. Attach an image (+,
+  paste or drag) with agent mode on, and the picture is handed to the agent as
+  part of its first instruction — it shows in the agent's conversation and is
+  passed to a vision-capable model. The agent dialog says how many images are
+  attached, and warns if the current model can't see them.
+- Images are kept in the agent's conversation (for display and for resuming after
+  a restart), not duplicated into the job file, so stored jobs stay small.
+
 ## 1.26.0 – 21 December 2026
 
 **Citations, diff review, and smoother image attachments.**
