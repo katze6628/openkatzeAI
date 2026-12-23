@@ -5,6 +5,7 @@ Chromium/Chrome when one is installed (headless). Nothing on this computer is ch
 """
 import base64
 import http.server
+import io
 import json
 import os
 import shutil
@@ -833,6 +834,43 @@ class ForgetConversation(Base):
         s.conversation_delete(cid)
         with open(path, encoding="utf-8") as f:
             self.assertNotIn(cid, json.load(f).get("convs", {}))
+
+
+class Ocr(Base):
+    """OCR a scanned image locally (tesseract) and add it to the knowledge base."""
+    def test_ocr_adds_source(self):
+        if not s.ocr_available():
+            self.skipTest("tesseract not installed")
+        orig = s.docs_index_update                      # don't let the background re-index outlive the test
+        s.docs_index_update = lambda: None
+        self.addCleanup(lambda: setattr(s, "docs_index_update", orig))
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", (320, 80), "white")
+        ImageDraw.Draw(img).text((10, 25), "HELLO WORLD", fill="black")
+        buf = io.BytesIO(); img.save(buf, "PNG")
+        res = s.ocr_add("note.png", buf.getvalue(), "image")
+        self.assertGreater(res["chars"], 0)
+        self.assertTrue(any(src.get("id") == "ocr" for src in s.docs_sources_load()))
+        with open(os.path.join(s._ocr_dir(), res["file"]), encoding="utf-8") as f:
+            self.assertIn("HELLO", f.read().upper())
+
+
+class Speech(Base):
+    """Speech endpoints fail gracefully when the tools are not installed."""
+    def test_stt_without_setup_errors(self):
+        s.speech_config_save({"enabled": True, "stt_bin": "definitely-not-installed-xyz", "stt_model": ""})
+        with self.assertRaises(s.ToolError):
+            s.stt_transcribe(b"not audio")
+
+    def test_tts_without_setup_errors(self):
+        s.speech_config_save({"enabled": True, "tts_bin": "definitely-not-installed-xyz", "tts_model": ""})
+        with self.assertRaises(s.ToolError):
+            s.tts_speak("hello")
+
+    def test_status_reports_readiness(self):
+        st = s.speech_status()
+        self.assertIn("stt_ready", st)
+        self.assertIn("tts_ready", st)
 
 
 class ImageGen(Base):

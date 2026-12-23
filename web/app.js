@@ -1139,7 +1139,7 @@ function fillMessage(d, m, i){
       if(st.tps) lastTps = st.tps;
       const meta = [shortName(m.model), st.tps ? st.tps + " tokens/s" : "", st.first ? "first word after " + st.first + " s" : "",
         st.secs ? st.secs + " s" : ""].filter(Boolean).join(" · ");
-      html += `<div class="actions"><button data-a="copy">Copy</button><button data-a="md" title="Download this answer as a Markdown file">↓ .md</button>${busy ? "" : `<button data-a="branch" title="Start a new chat that is a copy up to this point, to try a different direction">⑂ Branch</button>${m._secondOpinion ? "" : `<button data-a="opinion" title="Have another local model review this answer">⚖ 2nd opinion</button>`}`}<span class="meta">${esc(meta)}</span></div>`;
+      html += `<div class="actions"><button data-a="copy">Copy</button><button data-a="md" title="Download this answer as a Markdown file">↓ .md</button>${busy ? "" : `<button data-a="branch" title="Start a new chat that is a copy up to this point, to try a different direction">⑂ Branch</button>${m._secondOpinion ? "" : `<button data-a="opinion" title="Have another local model review this answer">⚖ 2nd opinion</button>`}`}${(speechCfg.enabled && speechCfg.tts_ready) ? `<button data-a="speak" title="Read this answer aloud">🔊</button>` : ""}<span class="meta">${esc(meta)}</span></div>`;
     }
     if(m._error) html += `<div class="error">${esc(m._error)}</div>`;
     d.innerHTML = html;
@@ -1153,6 +1153,7 @@ function fillMessage(d, m, i){
     const c = d.querySelector('[data-a="copy"]'); if(c) c.onclick = () => copy(m.content, c);
     const mdb = d.querySelector('[data-a="md"]'); if(mdb) mdb.onclick = () => saveText((current.title || "answer").replace(/[^\w.-]+/g, "-").slice(0, 60) + ".md", m.content || "");
     const br = d.querySelector('[data-a="branch"]'); if(br) br.onclick = () => branchFrom(i);
+    const sp = d.querySelector('[data-a="speak"]'); if(sp) sp.onclick = () => speak(m.content);
     const so = d.querySelector('[data-a="opinion"]'); if(so) so.onclick = ev => {
       const others = models.filter(x => x.name !== (m._model || settings.model));
       const choices = (others.length ? others : models).map(x => ({html: shortName(x.name), onClick: () => secondOpinion(i, x.name)}));
@@ -2311,6 +2312,7 @@ async function openSettings(section){
   loadDocs().then(drawDocs);
   loadImageCfg().then(() => { drawImage(); loadImageOptions(); drawMemory(); });
   drawMemory(); drawLoaded();
+  loadSpeech().then(drawSpeech);
   $("#optLang").value = settings.lang;
   $("#optCtx").value = String(settings.ctx);
   if(settings.model) await getInfo(settings.model);
@@ -2581,6 +2583,20 @@ $("#docsAdd") && ($("#docsAdd").onclick = () => {
 });
 $("#docsPath") && ($("#docsPath").onkeydown = e => { if(e.key === "Enter"){ e.preventDefault(); $("#docsAdd").click(); } });
 $("#docsReindex") && ($("#docsReindex").onclick = () => docsAction({action: "reindex"}));
+$("#docsOcr") && ($("#docsOcr").onchange = async () => {
+  const f = $("#docsOcr").files[0]; if(!f) return;
+  $("#docsOcr").value = "";
+  $("#docsStatus").textContent = `Reading "${f.name}" with OCR…`;
+  try{
+    const data = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+    const kind = /pdf/i.test(f.type) ? "pdf" : "image";
+    const r = await (await api("/app/docs", {method: "POST", body: JSON.stringify({action: "ocr", name: f.name, kind, data})})).json();
+    if(r.error) throw new Error(r.error);
+    docs = r; drawDocs();
+    $("#docsStatus").textContent = r.ocr ? `Added "${r.ocr.name}" (${r.ocr.chars} characters). Indexing…` : "Added.";
+    setTimeout(() => loadDocs().then(drawDocs), 2500);
+  }catch(e){ $("#docsStatus").textContent = "OCR failed: " + e.message; }
+});
 drawDocs();
 
 /* Image generation: a local Stable-Diffusion server the user runs (A1111-style or OpenAI-compatible). */
@@ -2690,6 +2706,66 @@ if($("#optKeepAlive")){
   $("#loadedFreeAll").onclick = async () => { await api("/app/models/unload", {method: "POST", body: JSON.stringify({})}).catch(() => {}); toast("Unloaded all models from memory."); drawLoaded(); };
 }
 drawMemory();
+
+/* Speech: local Whisper (speak → text) and Piper (read answers aloud). */
+let speechCfg = {enabled: false};
+async function loadSpeech(){ try{ speechCfg = await (await api("/app/speech")).json(); }catch(e){ speechCfg = {enabled: false}; } applySpeech(); }
+function applySpeech(){ const b = $("#mic"); if(b) b.hidden = !(speechCfg.enabled && speechCfg.stt_ready); }
+function drawSpeech(){
+  if(!$("#spEnabled")) return;
+  $("#spEnabled").checked = !!speechCfg.enabled;
+  $("#spSttBin").value = speechCfg.stt_bin || "whisper-cli";
+  $("#spSttModel").value = speechCfg.stt_model || "";
+  $("#spTtsBin").value = speechCfg.tts_bin || "piper";
+  $("#spTtsModel").value = speechCfg.tts_model || "";
+  $("#spStatus").textContent = speechCfg.enabled
+    ? `Speak: ${speechCfg.stt_ready ? "ready" : "not set up"} · Read aloud: ${speechCfg.tts_ready ? "ready" : "not set up"}`
+    : "";
+}
+async function saveSpeech(){
+  const config = {enabled: $("#spEnabled").checked, stt_bin: $("#spSttBin").value.trim(), stt_model: $("#spSttModel").value.trim(),
+    tts_bin: $("#spTtsBin").value.trim(), tts_model: $("#spTtsModel").value.trim()};
+  try{ speechCfg = await (await api("/app/speech", {method: "POST", body: JSON.stringify({action: "config", config})})).json(); }
+  catch(e){ toast(e.message); }
+  drawSpeech(); applySpeech();
+}
+if($("#spEnabled")) ["#spEnabled", "#spSttBin", "#spSttModel", "#spTtsBin", "#spTtsModel"].forEach(s2 => $(s2).onchange = saveSpeech);
+
+let recorder = null, recChunks = [];
+async function toggleMic(){
+  const b = $("#mic");
+  if(recorder && recorder.state === "recording"){ recorder.stop(); return; }
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    recorder = new MediaRecorder(stream); recChunks = [];
+    recorder.ondataavailable = e => { if(e.data.size) recChunks.push(e.data); };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      b.classList.remove("rec"); b.textContent = "🎤";
+      const blob = new Blob(recChunks, {type: recorder.mimeType || "audio/webm"});
+      if(!blob.size) return;
+      b.disabled = true;
+      try{
+        const data = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+        const r = await (await api("/app/speech", {method: "POST", body: JSON.stringify({action: "stt", audio: data})})).json();
+        if(r.error) throw new Error(r.error);
+        const inp = $("#input"); inp.value = (inp.value ? inp.value + " " : "") + (r.text || ""); autosize(); inp.focus();
+      }catch(e){ toast("Transcription failed: " + e.message); }
+      finally{ b.disabled = false; }
+    };
+    recorder.start(); b.classList.add("rec"); b.textContent = "■";
+  }catch(e){ toast("Could not use the microphone: " + e.message); }
+}
+$("#mic") && ($("#mic").onclick = toggleMic);
+async function speak(text){
+  if(!text) return;
+  try{
+    const r = await api("/app/speech", {method: "POST", body: JSON.stringify({action: "tts", text})});
+    if(!r.ok){ const e = await r.json().catch(() => ({})); throw new Error(e.error || "failed"); }
+    new Audio(URL.createObjectURL(await r.blob())).play();
+  }catch(e){ toast("Read aloud failed: " + e.message); }
+}
+loadSpeech();
 
 let genInitData = "";
 async function openGenerate(prefill){

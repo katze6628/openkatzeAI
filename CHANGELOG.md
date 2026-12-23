@@ -3,6 +3,19 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.40.0 – 23 December 2026
+
+**Scan documents (OCR), and talk & listen — all local.**
+
+- **OCR into the knowledge base**: in Settings → Documentation, add a scanned
+  image or PDF; it is read locally with Tesseract (PDFs rendered page by page),
+  the text is saved and indexed, and you can then search and ask about it. Nothing
+  leaves the machine.
+- **Local speech** (Settings → Speech): Whisper turns your voice into text and
+  Piper reads answers aloud, both running on your computer. Turn it on and point
+  to the programs and models; a **🎤** button appears in the composer and a **🔊**
+  button on each answer. If the tools aren't set up, it says what to install.
+
 ## 1.39.0 – 23 December 2026
 
 **Project facts, second opinions, and incognito.**

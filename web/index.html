@@ -49,6 +49,7 @@
         <button id="clip" title="Add a file or image">+</button>
         <input type="file" id="fileInput" multiple hidden>
         <textarea id="input" rows="1" placeholder="Ask anything…"></textarea>
+        <button id="mic" title="Speak (local Whisper)" hidden>🎤</button>
         <button id="send" title="Send (Enter)">↑</button>
       </div>
     </div>
@@ -335,6 +336,7 @@
       <div id="docsList"></div>
       <div style="margin-top:10px"><span class="explain" style="margin:0 0 4px">Built-in references (one click to add):</span><div id="docsBuiltins" class="row2" style="flex-wrap:wrap;gap:6px;margin-top:4px"></div></div>
       <div class="row2" style="margin-top:10px"><input id="docsPath" placeholder="Full path to a docs folder or file on this computer" style="flex:1"><button class="btn primary" id="docsAdd">Add</button></div>
+      <label class="mini" style="display:block;margin-top:10px">Add a scanned document (OCR, local): <input id="docsOcr" type="file" accept="image/*,application/pdf" style="width:auto"></label>
       <div class="row2" style="margin-top:8px"><button class="btn small" id="docsReindex">Reindex now</button><span id="docsStatus" class="explain" style="margin:0"></span></div>
     </details>
 
@@ -364,6 +366,21 @@
         <div class="row2" style="margin-top:6px"><input id="styleName" placeholder="Name" style="width:120px"><input id="styleText" placeholder="prompt fragment, e.g. watercolor, soft light" style="flex:1"><button class="btn small" id="styleAdd">Add</button></div>
       </div>
       <div class="row2" style="margin-top:8px"><button class="btn small" id="imgTest">Test connection</button><span id="imgStatus" class="explain" style="margin:0"></span></div>
+    </details>
+
+    <details class="section" id="secSpeech">
+      <summary>Speech (talk &amp; listen)</summary>
+      <p class="explain">Fully local speech: Whisper turns your voice into text, Piper reads answers aloud. Nothing is sent anywhere. Install whisper.cpp and piper, then point to their programs and models below.</p>
+      <label class="inline"><input type="checkbox" id="spEnabled"> Enable speech (adds a mic button and a read-aloud button)</label>
+      <div class="row2" style="margin-top:8px;flex-wrap:wrap">
+        <label class="mini">Whisper program <input id="spSttBin" placeholder="whisper-cli" style="width:130px"></label>
+        <label class="mini">Whisper model <input id="spSttModel" placeholder="/path/to/ggml-base.bin" style="width:220px"></label>
+      </div>
+      <div class="row2" style="margin-top:8px;flex-wrap:wrap">
+        <label class="mini">Piper program <input id="spTtsBin" placeholder="piper" style="width:130px"></label>
+        <label class="mini">Piper voice <input id="spTtsModel" placeholder="/path/to/voice.onnx" style="width:220px"></label>
+      </div>
+      <p class="explain" id="spStatus" style="margin-top:8px"></p>
     </details>
 
     <details class="section" id="secMemory">

@@ -1135,6 +1135,64 @@ def docs_status():
             "builtins": DOC_BUILTINS}
 
 
+def _ocr_dir():
+    return os.path.join(STATE_DIR, "knowledge-ocr")
+
+
+def ocr_available():
+    return bool(shutil.which("tesseract"))
+
+
+def ocr_image_bytes(raw):
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+        f.write(raw)
+        p = f.name
+    try:
+        r = subprocess.run(["tesseract", p, "stdout"], capture_output=True, timeout=180)
+        return r.stdout.decode("utf-8", "replace")
+    finally:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def ocr_pdf_bytes(raw):
+    d = tempfile.mkdtemp()
+    try:
+        pdf = os.path.join(d, "in.pdf")
+        with open(pdf, "wb") as f:
+            f.write(raw)
+        subprocess.run(["pdftoppm", "-r", "200", "-png", pdf, os.path.join(d, "pg")], capture_output=True, timeout=600)
+        texts = []
+        for name in sorted(os.listdir(d)):
+            if name.endswith(".png"):
+                r = subprocess.run(["tesseract", os.path.join(d, name), "stdout"], capture_output=True, timeout=180)
+                texts.append(r.stdout.decode("utf-8", "replace"))
+        return "\n\n".join(texts)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def ocr_add(name, raw, kind):
+    """OCR a scanned image or PDF locally and add the text to the knowledge base as a searchable source."""
+    if not ocr_available():
+        raise ToolError("Tesseract (the OCR program) isn't installed. Install it, for example:  "
+                        "sudo apt-get install tesseract-ocr")
+    text = (ocr_pdf_bytes(raw) if kind == "pdf" else ocr_image_bytes(raw)).strip()
+    if not text:
+        raise ToolError("No readable text was found in that document.")
+    safe = re.sub(r"[^\w.-]+", "_", (name or "scan")).strip("_") or "scan"
+    private_dir(_ocr_dir())
+    with open(os.path.join(_ocr_dir(), safe + ".md"), "w", encoding="utf-8") as f:
+        f.write(f"# {name}\n\n{text}\n")
+    items = docs_sources_load()
+    if not any(s.get("id") == "ocr" for s in items):
+        docs_sources_save(items + [{"id": "ocr", "name": "Scanned documents (OCR)", "path": _ocr_dir()}])
+    threading.Thread(target=docs_index_update, daemon=True).start()
+    return {"name": name, "chars": len(text), "file": safe + ".md"}
+
+
 def tool_search_docs(_base, args):
     """Search the documentation knowledge base by meaning. Use it when you are unsure how something works."""
     hits = docs_search(args.get("query") or "", k=max(1, min(int(args.get("k") or 5), 15)))
@@ -1688,6 +1746,103 @@ def models_unload(name=None):
         except (urllib.error.URLError, OSError, ValueError):
             pass
     return done
+
+
+SPEECH_DEFAULTS = {"enabled": False, "stt_bin": "whisper-cli", "stt_model": "", "tts_bin": "piper", "tts_model": ""}
+
+
+def speech_config_path():
+    return os.path.join(STATE_DIR, "speech.json")
+
+
+def speech_config_load():
+    cfg = dict(SPEECH_DEFAULTS)
+    try:
+        with open(speech_config_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg.update({k: data[k] for k in SPEECH_DEFAULTS if k in data})
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def speech_config_save(patch):
+    cfg = speech_config_load()
+    for k in SPEECH_DEFAULTS:
+        if k in patch:
+            cfg[k] = patch[k]
+    try:
+        private_dir(STATE_DIR)
+        safe_write(speech_config_path(), json.dumps(cfg, ensure_ascii=False), private=True)
+    except (OSError, ToolError, ValueError):
+        pass
+    return cfg
+
+
+def speech_status():
+    cfg = speech_config_load()
+    return dict(cfg, stt_ready=bool(shutil.which(cfg["stt_bin"]) and cfg["stt_model"] and os.path.exists(cfg["stt_model"])),
+                tts_ready=bool(shutil.which(cfg["tts_bin"]) and cfg["tts_model"] and os.path.exists(cfg["tts_model"])))
+
+
+def stt_transcribe(raw):
+    """Speech → text with a local Whisper (whisper.cpp). Audio is converted to 16 kHz mono with ffmpeg if present."""
+    cfg = speech_config_load()
+    binp = cfg.get("stt_bin") or "whisper-cli"
+    if not shutil.which(binp):
+        raise ToolError("Speech-to-text isn't set up. Install whisper.cpp and set its program and model in "
+                        "Settings → Speech.")
+    model = cfg.get("stt_model") or ""
+    if not model or not os.path.exists(model):
+        raise ToolError("Set the path to a Whisper model (a .bin file) in Settings → Speech.")
+    d = tempfile.mkdtemp()
+    try:
+        src = os.path.join(d, "in")
+        with open(src, "wb") as f:
+            f.write(raw)
+        wav = os.path.join(d, "a.wav")
+        if shutil.which("ffmpeg"):
+            subprocess.run(["ffmpeg", "-i", src, "-ar", "16000", "-ac", "1", "-f", "wav", wav, "-y"],
+                           capture_output=True, timeout=120)
+        else:
+            wav = src
+        base = os.path.join(d, "out")
+        subprocess.run([binp, "-m", model, "-f", wav, "-otxt", "-of", base, "-nt"], capture_output=True, timeout=300)
+        try:
+            with open(base + ".txt", encoding="utf-8", errors="replace") as f:
+                txt = f.read().strip()
+        except OSError:
+            txt = ""
+        if not txt:
+            raise ToolError("Could not transcribe the audio (check the Whisper model in Settings → Speech).")
+        return {"text": txt}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def tts_speak(text):
+    """Text → speech with a local Piper voice. Returns WAV bytes."""
+    cfg = speech_config_load()
+    binp = cfg.get("tts_bin") or "piper"
+    if not shutil.which(binp):
+        raise ToolError("Text-to-speech isn't set up. Install piper and set its program and voice in Settings → Speech.")
+    model = cfg.get("tts_model") or ""
+    if not model or not os.path.exists(model):
+        raise ToolError("Set the path to a Piper voice (a .onnx file) in Settings → Speech.")
+    text = (text or "").strip()[:4000]
+    if not text:
+        raise ToolError("There is nothing to read out.")
+    d = tempfile.mkdtemp()
+    try:
+        out = os.path.join(d, "o.wav")
+        subprocess.run([binp, "-m", model, "-f", out], input=text.encode(), capture_output=True, timeout=180)
+        with open(out, "rb") as f:
+            return f.read()
+    except OSError:
+        raise ToolError("Text-to-speech failed. Check the Piper program and voice in Settings → Speech.")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def tool_generate_image(_base, args):
@@ -4494,6 +4649,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"images": image_gallery()})
         if url.path == "/app/models/loaded":
             return self._json(200, {"models": models_loaded()})
+        if url.path == "/app/speech":
+            return self._json(200, speech_status())
         if url.path == "/app/image/view":
             iid = urllib.parse.parse_qs(url.query).get("id", [""])[0]
             blob = image_bytes(iid)
@@ -4671,6 +4828,34 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError:
                 req = {}
             return self._json(200, {"unloaded": models_unload((req or {}).get("model"))})
+        if self.path == "/app/speech":
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict):
+                req = {}
+            action = str(req.get("action") or "")
+            if action == "config":
+                speech_config_save(req.get("config") or {})
+                return self._json(200, speech_status())
+            if action == "stt":
+                data = str(req.get("audio") or "")
+                data = data.split(",", 1)[1] if "," in data else data
+                try:
+                    raw = base64.b64decode(data)
+                except (ValueError, TypeError):
+                    raise ToolError("Could not read the audio.")
+                return self._json(200, stt_transcribe(raw))
+            if action == "tts":
+                wav = tts_speak(req.get("text") or "")
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav)))
+                self.end_headers()
+                self.wfile.write(wav)
+                return
+            raise ToolError("Unknown speech action.")
         if self.path == "/app/docs":
             try:
                 req = json.loads(self._body() or b"{}")
@@ -4698,6 +4883,15 @@ class Handler(SimpleHTTPRequestHandler):
                 docs_sources_save([s for s in items if s.get("id") != req.get("id")])
             elif action == "reindex":
                 pass
+            elif action == "ocr":
+                data = str(req.get("data") or "")
+                data = data.split(",", 1)[1] if "," in data else data
+                try:
+                    raw = base64.b64decode(data)
+                except (ValueError, TypeError):
+                    raise ToolError("Could not read the uploaded file.")
+                res = ocr_add(req.get("name") or "scan", raw, req.get("kind") or "image")
+                return self._json(200, dict(docs_status(), ocr=res))
             else:
                 raise ToolError("Unknown docs action.")
             threading.Thread(target=docs_index_update, daemon=True).start()   # (re)build in the background
