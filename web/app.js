@@ -2231,7 +2231,7 @@ async function openSettings(section){
   if(typeof section === "string" && section) $("#" + section).open = true;
   drawProjects(); drawToolPolicy(); drawAppearance();
   loadDocs().then(drawDocs);
-  loadImageCfg().then(drawImage);
+  loadImageCfg().then(() => { drawImage(); loadImageOptions(); });
   $("#optLang").value = settings.lang;
   $("#optCtx").value = String(settings.ctx);
   if(settings.model) await getInfo(settings.model);
@@ -2536,16 +2536,38 @@ if($("#imgEnabled")){
       const r = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "probe"})})).json();
       $("#imgStatus").textContent = r.ok ? ("Connected" + (r.models && r.models.length ? ` · ${r.models.length} model(s): ${r.models.slice(0, 3).join(", ")}` : "")) : ("Not reachable: " + (r.error || "no response"));
     }catch(e){ $("#imgStatus").textContent = e.message; }
+    loadImageOptions();
   };
+}
+function fillDatalist(id, items){
+  const dl = $(id); if(!dl) return;
+  dl.innerHTML = (items || []).map(x => `<option value="${esc(x)}">`).join("");
+}
+async function loadImageOptions(){
+  if(!imageCfg.enabled) return;
+  try{
+    const o = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "options"})})).json();
+    if(o.ok){ fillDatalist("#dlSamplers", o.samplers); fillDatalist("#dlSchedulers", o.schedulers); fillDatalist("#dlModels", o.models); }
+  }catch(e){ /* leave the fields as free text */ }
 }
 drawImage();
 
+let genInitData = "";
 async function openGenerate(prefill){
   if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
   $("#genPrompt").value = prefill || "";
   $("#genResult").innerHTML = "";
+  genInitData = ""; $("#genInit").value = ""; $("#genStrengthWrap").hidden = true;
+  loadImageOptions();
   $("#genDialog").showModal();
 }
+$("#genInit") && ($("#genInit").onchange = async () => {
+  const f = $("#genInit").files[0];
+  if(!f){ genInitData = ""; $("#genStrengthWrap").hidden = true; return; }
+  genInitData = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+  $("#genStrengthWrap").hidden = false;
+});
+$("#genDenoise") && ($("#genDenoise").oninput = () => { $("#genDenoiseVal").textContent = (+$("#genDenoise").value).toFixed(2); });
 $("#genRun") && ($("#genRun").onclick = async () => {
   const prompt = $("#genPrompt").value.trim(); if(!prompt){ toast("Describe the image first."); return; }
   const res = $("#genResult"); res.innerHTML = `<p class="explain">Generating… this can take a while on CPU.</p>`;
@@ -2555,6 +2577,7 @@ $("#genRun") && ($("#genRun").onclick = async () => {
     const ov = {steps: "#genSteps", cfg_scale: "#genCfg", width: "#genW", height: "#genH"};
     for(const k in ov){ const v = $(ov[k]).value.trim(); if(v) body[k] = +v; }
     if($("#genSampler").value.trim()) body.sampler = $("#genSampler").value.trim();
+    if(genInitData){ body.init_image = genInitData; body.denoise = +$("#genDenoise").value || 0.6; }
     const r = await (await api("/app/image", {method: "POST", body: JSON.stringify(body)})).json();
     res.innerHTML = `<div class="genimgs">` + (r.images || []).map(im => `<img data-imgid="${im.id}" alt="generated image">`).join("") + `</div>`
       + `<div class="row2" style="margin-top:8px"><button class="btn" id="genToChat">Add to chat</button></div>`;

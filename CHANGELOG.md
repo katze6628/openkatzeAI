@@ -3,6 +3,19 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.35.0 – 23 December 2026
+
+**Pick from the server's lists, and image-to-image.**
+
+- The **sampler, scheduler and model** fields now offer the real choices your
+  image server reports (AUTOMATIC1111/Forge samplers & schedulers & checkpoints,
+  ComfyUI's too) as a dropdown — with free typing still allowed. "Test
+  connection" refreshes the lists.
+- **Image-to-image**: in the Generate dialog you can **start from an image** and
+  set how much to change it (denoise strength). Works on Forge/A1111 (img2img API)
+  and ComfyUI (the picture is uploaded and run through a load → encode → sample
+  workflow). The OpenAI-compatible API doesn't support it and says so.
+
 ## 1.34.0 – 23 December 2026
 
 **Tunable image settings, and ComfyUI made easy.**

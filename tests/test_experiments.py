@@ -823,8 +823,9 @@ class ImageGen(Base):
     """Image generation talks to a local Stable-Diffusion server (here, a fake one) and never a cloud service."""
     PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
-    def _serve(self):
+    def _serve(self, cap=None):
         png = self.PNG
+        cap = cap if cap is not None else {}
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -839,16 +840,44 @@ class ImageGen(Base):
                 self.wfile.write(body)
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                cap["path"] = self.path
+                try:
+                    cap["body"] = json.loads(raw)
+                except ValueError:
+                    cap["body"] = {}
                 self._send({"images": [png]})
 
             def do_GET(self):
-                self._send([{"model_name": "test-sd"}])
+                if self.path.startswith("/sdapi/v1/samplers"):
+                    self._send([{"name": "Euler a"}, {"name": "DPM++ 2M"}])
+                elif self.path.startswith("/sdapi/v1/schedulers"):
+                    self._send([{"name": "Automatic"}, {"name": "Karras"}])
+                else:
+                    self._send([{"model_name": "test-sd"}])
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.shutdown)
         return srv.server_address[1]
+
+    def test_a1111_options(self):
+        port = self._serve()
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111"})
+        o = s.image_options()
+        self.assertTrue(o["ok"])
+        self.assertIn("test-sd", o["models"])
+        self.assertIn("DPM++ 2M", o["samplers"])
+        self.assertIn("Karras", o["schedulers"])
+
+    def test_a1111_img2img(self):
+        cap = {}
+        port = self._serve(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111"})
+        s.image_generate("make it blue", {"init_image": "data:image/png;base64," + self.PNG, "denoise": 0.45})
+        self.assertEqual(cap["path"], "/sdapi/v1/img2img")
+        self.assertEqual(cap["body"]["denoising_strength"], 0.45)
+        self.assertTrue(cap["body"]["init_images"])
 
     def test_generate_stores_png_and_tool_returns_marker(self):
         port = self._serve()
@@ -882,7 +911,10 @@ class ImageGen(Base):
                 self.wfile.write(body)
 
             def do_GET(self):
-                if self.path.startswith("/object_info"):
+                if self.path.startswith("/object_info/KSampler"):
+                    self._json({"KSampler": {"input": {"required": {
+                        "sampler_name": [["euler", "dpmpp_2m"]], "scheduler": [["normal", "karras"]]}}}})
+                elif self.path.startswith("/object_info"):
                     self._json({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["test.safetensors"]]}}}})
                 elif self.path.startswith("/history/"):
                     self._json({"pid1": {"outputs": {"9": {"images": [{"filename": "x.png", "subfolder": "", "type": "output"}]}}}})
@@ -897,6 +929,10 @@ class ImageGen(Base):
 
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path.startswith("/upload/image"):
+                    captured["uploaded"] = True
+                    self._json({"name": "okai_init.png", "subfolder": "", "type": "input"})
+                    return
                 try:
                     captured["graph"] = json.loads(raw).get("prompt")
                 except ValueError:
@@ -922,6 +958,28 @@ class ImageGen(Base):
         self.assertEqual(k["cfg"], 9.5)
         self.assertEqual(k["steps"], 12)
         self.assertIn("test.safetensors", s.image_probe()["models"])
+
+    def test_comfyui_options(self):
+        port = self._serve_comfy({})
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui"})
+        o = s.image_options()
+        self.assertTrue(o["ok"])
+        self.assertIn("test.safetensors", o["models"])
+        self.assertIn("dpmpp_2m", o["samplers"])
+        self.assertIn("karras", o["schedulers"])
+
+    def test_comfyui_img2img(self):
+        cap = {}
+        port = self._serve_comfy(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui"})
+        s.image_generate("restyle", {"init_image": self.PNG, "denoise": 0.4})
+        self.assertTrue(cap.get("uploaded"), "the init image should be uploaded to ComfyUI")
+        g = cap["graph"]
+        self.assertEqual(g["10"]["class_type"], "LoadImage")
+        self.assertEqual(g["11"]["class_type"], "VAEEncode")
+        self.assertEqual(g["3"]["inputs"]["latent_image"], ["11", 0])
+        self.assertEqual(g["3"]["inputs"]["denoise"], 0.4)
+        self.assertNotIn("5", g)                              # no EmptyLatentImage in image-to-image
 
     def test_a1111_body_carries_cfg_scale(self):
         cap = {}

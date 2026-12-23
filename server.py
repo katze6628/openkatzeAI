@@ -1246,6 +1246,54 @@ def image_probe():
         return {"ok": False, "error": str(e)}
 
 
+def image_options():
+    """Models, samplers and schedulers the active server offers, so the UI can show real choices."""
+    cfg = image_config_load()
+    try:
+        url, api = _image_target(cfg)
+    except ToolError as e:
+        return {"ok": False, "error": str(e)}
+    try:
+        if api == "comfyui":
+            req = _comfy_get(url, "/object_info/KSampler")["KSampler"]["input"]["required"]
+            return {"ok": True, "models": _comfy_models(url),
+                    "samplers": list(req["sampler_name"][0]), "schedulers": list(req["scheduler"][0])}
+        if api == "a1111":
+            models = [m.get("model_name") or m.get("title") for m in _comfy_get(url, "/sdapi/v1/sd-models")]
+            samplers = [x.get("name") for x in _comfy_get(url, "/sdapi/v1/samplers")]
+            try:
+                schedulers = [x.get("name") or x.get("label") for x in _comfy_get(url, "/sdapi/v1/schedulers")]
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+                schedulers = []
+            return {"ok": True, "models": [m for m in models if m],
+                    "samplers": [s for s in samplers if s], "schedulers": [s for s in schedulers if s]}
+        data = _comfy_get(url, "/v1/models")
+        return {"ok": True, "models": [m.get("id") for m in (data.get("data") or []) if m.get("id")],
+                "samplers": [], "schedulers": []}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _multipart(fields, fname, fdata):
+    """A minimal multipart/form-data body, for ComfyUI's image upload."""
+    boundary = "----okai" + secrets.token_hex(8)
+    out = b""
+    for k, v in fields.items():
+        out += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").encode()
+    out += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{fname}\"\r\n"
+            "Content-Type: image/png\r\n\r\n").encode() + fdata + b"\r\n"
+    out += f"--{boundary}--\r\n".encode()
+    return boundary, out
+
+
+def _comfy_upload(url, raw):
+    boundary, body = _multipart({"overwrite": "true", "type": "input"}, "okai_init.png", raw)
+    req = urllib.request.Request(url + "/upload/image", data=body, method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with _opener.open(req, timeout=60) as r:
+        return json.loads(r.read().decode("utf-8", "replace")).get("name")
+
+
 def _comfy_get(url, path, timeout=15):
     req = urllib.request.Request(url + path, headers={"Accept": "application/json"})
     with _opener.open(req, timeout=timeout) as r:
@@ -1262,15 +1310,15 @@ def _comfy_models(url):
         return []
 
 
-def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampler, scheduler, cfg_scale):
-    """Run a standard text-to-image workflow on a local ComfyUI server and return the images as base64."""
+def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampler, scheduler, cfg_scale,
+                    init_raw=None, denoise=1.0):
+    """Run a text-to-image (or image-to-image, when init_raw is given) workflow on ComfyUI; return base64 images."""
     ckpt = model or (_comfy_models(url)[:1] or [""])[0]
     if not ckpt:
         raise ToolError("ComfyUI has no checkpoint. Put a model in ComfyUI's models/checkpoints folder, or set "
                         "its exact name in Settings → Image generation.")
     graph = {
         "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
-        "5": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": n}},
         "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 1]}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["4", 1]}},
         "3": {"class_type": "KSampler", "inputs": {"seed": secrets.randbelow(2**53), "steps": steps, "cfg": cfg_scale,
@@ -1279,6 +1327,14 @@ def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampl
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "openkatzeai", "images": ["8", 0]}},
     }
+    if init_raw:                                             # image-to-image: start from the uploaded picture
+        name = _comfy_upload(url, init_raw)
+        graph["10"] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        graph["11"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["4", 2]}}
+        graph["3"]["inputs"]["latent_image"] = ["11", 0]
+        graph["3"]["inputs"]["denoise"] = denoise
+    else:
+        graph["5"] = {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": n}}
     client_id = secrets.token_hex(8)
     res = _image_post(url + "/prompt", {"prompt": graph, "client_id": client_id}, timeout=30)
     pid = res.get("prompt_id")
@@ -1337,6 +1393,18 @@ def image_generate(prompt, opts=None):
         cfg_scale = max(1.0, min(float(opts.get("cfg_scale") or cfg.get("cfg_scale") or 7.0), 30.0))
     except (ValueError, TypeError):
         cfg_scale = 7.0
+    init = opts.get("init_image") or ""
+    init = init.split(",", 1)[1] if "," in init else init    # strip a data: prefix if present
+    try:
+        denoise = max(0.0, min(float(opts.get("denoise") or 0.6), 1.0))
+    except (ValueError, TypeError):
+        denoise = 0.6
+    init_raw = None
+    if init:
+        try:
+            init_raw = base64.b64decode(init)
+        except (ValueError, TypeError):
+            raise ToolError("The starting image could not be read.")
     if api == "a1111":
         body = {"prompt": prompt, "negative_prompt": negative, "steps": steps, "cfg_scale": cfg_scale,
                 "width": width, "height": height, "n_iter": n, "batch_size": 1}
@@ -1344,10 +1412,18 @@ def image_generate(prompt, opts=None):
             body["sampler_name"] = sampler
         if scheduler:
             body["scheduler"] = scheduler
-        data = _image_post(url + "/sdapi/v1/txt2img", body)
+        if init_raw:                                         # image-to-image
+            body["init_images"] = [base64.b64encode(init_raw).decode()]
+            body["denoising_strength"] = denoise
+            data = _image_post(url + "/sdapi/v1/img2img", body)
+        else:
+            data = _image_post(url + "/sdapi/v1/txt2img", body)
         b64s = data.get("images") or []
     elif api == "comfyui":
-        b64s = _comfy_generate(url, prompt, negative, width, height, steps, n, cfg.get("model"), sampler, scheduler, cfg_scale)
+        b64s = _comfy_generate(url, prompt, negative, width, height, steps, n, cfg.get("model"), sampler,
+                               scheduler, cfg_scale, init_raw=init_raw, denoise=denoise)
+    elif init_raw:
+        raise ToolError("Image-to-image isn't supported for the OpenAI-compatible API. Use Forge/A1111 or ComfyUI.")
     else:                                                # OpenAI-compatible (LocalAI and similar), local only
         body = {"prompt": prompt, "n": n, "size": f"{width}x{height}", "response_format": "b64_json"}
         if cfg.get("model"):
@@ -4323,6 +4399,8 @@ class Handler(SimpleHTTPRequestHandler):
                                             managed_running=LocalImage.reachable()))
             if action == "probe":
                 return self._json(200, image_probe())
+            if action == "options":
+                return self._json(200, image_options())
             if action == "generate":
                 return self._json(200, image_generate(req.get("prompt") or "", req))
             raise ToolError("Unknown image action.")
