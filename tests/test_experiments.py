@@ -875,6 +875,34 @@ class Ocr(Base):
             self.assertIn("HELLO", f.read().upper())
 
 
+class Ingest(Base):
+    """The document pipeline turns a folder of mixed files into a searchable knowledge source."""
+    def test_ingest_text_and_image(self):
+        if not s.ocr_available():
+            self.skipTest("tesseract not installed")
+        orig = s.docs_index_update
+        s.docs_index_update = lambda: None
+        self.addCleanup(lambda: setattr(s, "docs_index_update", orig))
+        folder = os.path.join(self.work, "corpus")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "notes.txt"), "w") as f:
+            f.write("quarterly revenue was strong")
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", (340, 80), "white")
+        ImageDraw.Draw(img).text((10, 25), "INVOICE 2026", fill="black")
+        img.save(os.path.join(folder, "scan.png"))
+        res = s.ingest_folder(folder)
+        self.assertEqual(res["counts"]["text"], 1)
+        self.assertEqual(res["counts"]["ocr"], 1)
+        self.assertTrue(any(src.get("id") == "ingest" for src in s.docs_sources_load()))
+        produced = os.listdir(s._ingest_dir())
+        self.assertTrue(any(n.endswith(".md") for n in produced))
+
+    def test_ingest_missing_folder(self):
+        with self.assertRaises(s.ToolError):
+            s.ingest_folder("/no/such/folder/xyz")
+
+
 class Speech(Base):
     """Speech endpoints fail gracefully when the tools are not installed."""
     def test_stt_without_setup_errors(self):

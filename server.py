@@ -1193,6 +1193,67 @@ def ocr_add(name, raw, kind):
     return {"name": name, "chars": len(text), "file": safe + ".md"}
 
 
+def _ingest_dir():
+    return os.path.join(STATE_DIR, "knowledge-ingest")
+
+
+INGEST_IMG = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
+INGEST_AUDIO = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".opus", ".aac"}
+INGEST_TEXT = {".txt", ".md", ".rst", ".text", ".markdown", ".html", ".htm"}
+
+
+def ingest_folder(path):
+    """Walk a folder and build a searchable knowledge source from it: OCR images/PDFs, transcribe audio,
+    read text — all locally."""
+    root = os.path.abspath(os.path.expanduser(path or ""))
+    if not os.path.isdir(root):
+        raise ToolError("Give the full path to an existing folder on this computer.")
+    counts = {"ocr": 0, "audio": 0, "text": 0, "skipped": 0}
+    errors = []
+    private_dir(_ingest_dir())
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith(".")]
+        for fn in fns:
+            ext = os.path.splitext(fn)[1].lower()
+            fp = os.path.join(dp, fn)
+            try:
+                size = os.path.getsize(fp)
+            except OSError:
+                continue
+            text = None
+            try:
+                if ext == ".pdf" and size <= 80_000_000:
+                    text = ocr_pdf_bytes(open(fp, "rb").read()); counts_key = "ocr"
+                elif ext in INGEST_IMG and size <= 30_000_000:
+                    text = ocr_image_bytes(open(fp, "rb").read()); counts_key = "ocr"
+                elif ext in INGEST_AUDIO and size <= 200_000_000:
+                    text = stt_transcribe(open(fp, "rb").read()).get("text", ""); counts_key = "audio"
+                elif ext in INGEST_TEXT and size <= 5_000_000:
+                    text = _doc_read(fp); counts_key = "text"
+                else:
+                    counts["skipped"] += 1
+                    continue
+            except ToolError as e:
+                errors.append(f"{fn}: {e}"); counts["skipped"] += 1
+                continue
+            except OSError as e:
+                errors.append(f"{fn}: {e}"); counts["skipped"] += 1
+                continue
+            if not (text or "").strip():
+                counts["skipped"] += 1
+                continue
+            rel = os.path.relpath(fp, root)
+            safe = re.sub(r"[^\w.-]+", "_", rel).strip("_") or "file"
+            with open(os.path.join(_ingest_dir(), safe + ".md"), "w", encoding="utf-8") as f:
+                f.write(f"# {rel}\n\n{text.strip()}\n")
+            counts[counts_key] += 1
+    items = docs_sources_load()
+    if not any(s.get("id") == "ingest" for s in items):
+        docs_sources_save(items + [{"id": "ingest", "name": "Ingested documents", "path": _ingest_dir()}])
+    threading.Thread(target=docs_index_update, daemon=True).start()
+    return {"counts": counts, "errors": errors[:20]}
+
+
 def tool_search_docs(_base, args):
     """Search the documentation knowledge base by meaning. Use it when you are unsure how something works."""
     hits = docs_search(args.get("query") or "", k=max(1, min(int(args.get("k") or 5), 15)))
@@ -4911,6 +4972,9 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ToolError("Could not read the uploaded file.")
                 res = ocr_add(req.get("name") or "scan", raw, req.get("kind") or "image")
                 return self._json(200, dict(docs_status(), ocr=res))
+            elif action == "ingest":
+                res = ingest_folder(req.get("path") or "")
+                return self._json(200, dict(docs_status(), ingest=res))
             else:
                 raise ToolError("Unknown docs action.")
             threading.Thread(target=docs_index_update, daemon=True).start()   # (re)build in the background

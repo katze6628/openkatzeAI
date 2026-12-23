@@ -2114,6 +2114,8 @@ function paletteCommands(){
     {label: "Prompt library", run: () => openLibrary()},
     {label: "Projects", run: () => openSettings("secProjects")},
     {label: "File changes (review & undo)", run: () => openChanges()},
+    {label: "Deep research (agent writes a cited report)", run: () => openAgentPreset("research")},
+    {label: "Agent crew (delegate to sub-agents)", run: () => openAgentPreset("crew")},
     {label: "Custom tools (Python)", run: () => openTools()},
     {label: "Generate image", run: () => openGenerate()},
     {label: "Image gallery", run: () => openGallery()},
@@ -2609,6 +2611,19 @@ $("#docsOcr") && ($("#docsOcr").onchange = async () => {
     $("#docsStatus").textContent = r.ocr ? `Added "${r.ocr.name}" (${r.ocr.chars} characters). Indexing…` : "Added.";
     setTimeout(() => loadDocs().then(drawDocs), 2500);
   }catch(e){ $("#docsStatus").textContent = "OCR failed: " + e.message; }
+});
+$("#docsIngestBtn") && ($("#docsIngestBtn").onclick = async () => {
+  const path = $("#docsIngest").value.trim(); if(!path){ toast("Give the full path to a folder."); return; }
+  $("#docsStatus").textContent = "Ingesting folder (OCR + transcription can take a while)…";
+  try{
+    const r = await (await api("/app/docs", {method: "POST", body: JSON.stringify({action: "ingest", path})})).json();
+    if(r.error) throw new Error(r.error);
+    docs = r; drawDocs();
+    const c = (r.ingest || {}).counts || {};
+    $("#docsStatus").textContent = `Ingested — ${c.ocr || 0} scanned, ${c.audio || 0} audio, ${c.text || 0} text, ${c.skipped || 0} skipped. Indexing…`;
+    $("#docsIngest").value = "";
+    setTimeout(() => loadDocs().then(drawDocs), 3000);
+  }catch(e){ $("#docsStatus").textContent = "Ingest failed: " + e.message; }
 });
 drawDocs();
 
@@ -3253,7 +3268,11 @@ function drawExperiments(){
 /* Rich agent cards: plan/checklist, tokens, a question to answer, an action to approve, and undo. */
 function agentCardsHtml(){
   const running = new Set(["running", "waiting", "planned"]);
-  return (exp.agents || []).slice().reverse().map(a => {
+  const all = exp.agents || [];
+  const byId = {}; for(const a of all) byId[a.id] = a;
+  const kids = {}; for(const a of all) if(a.parent && byId[a.parent]) (kids[a.parent] = kids[a.parent] || []).push(a);
+  const roots = all.filter(a => !(a.parent && byId[a.parent])).slice().reverse();
+  const card = (a, depth) => {
     const tok = a.tokens_out ? ` · ${((a.tokens_in || 0) + (a.tokens_out || 0)).toLocaleString()} tok` : "";
     const until = a.status === "running" ? " · until " + new Date(a.deadline * 1000).toLocaleString("en-GB",
       {hour: "2-digit", minute: "2-digit", day: "numeric", month: "short"}) : "";
@@ -3282,11 +3301,15 @@ function agentCardsHtml(){
     let btns = running.has(a.status) ? `<button class="btn" data-id="${esc(a.id)}">Stop</button>`
       : `<button class="btn" data-open="${esc(a.id)}">Open</button>`;
     if(!running.has(a.status) && nch) btns += `<button class="btn" data-undo="${esc(a.id)}">Undo (${nch})</button>`;
-    return `<div class="bk" style="flex-direction:column;align-items:stretch;gap:6px">`
+    const mark = depth ? `<span class="branchmark" title="Sub-agent">⤷</span>` : "";
+    const kidn = (kids[a.id] || []).length;
+    const self = `<div class="bk" style="flex-direction:column;align-items:stretch;gap:6px${depth ? ";margin-left:" + depth * 16 + "px" : ""}">`
       + `<div style="display:flex;justify-content:space-between;gap:8px;align-items:center">`
-      + `<span>${esc(a.goal.slice(0, 70))} · <b>${esc(a.status)}</b> · ${a.steps} steps${tok}${until}</span>`
+      + `<span>${mark}${esc(a.goal.slice(0, 70))} · <b>${esc(a.status)}</b> · ${a.steps} steps${tok}${until}${kidn ? ` · ${kidn} sub-agent${kidn === 1 ? "" : "s"}` : ""}</span>`
       + `<span style="white-space:nowrap">${btns}</span></div>${body}</div>`;
-  }).join("");
+    return self + (kids[a.id] || []).slice().reverse().map(k => card(k, depth + 1)).join("");
+  };
+  return roots.map(a => card(a, 0)).join("");
 }
 function schedulesHtml(){
   if(!schedules.length) return "";
@@ -3383,6 +3406,25 @@ function openAgentDialog(text){
     if(imgs.length) note.textContent = `${imgs.length} image(s) attached will be given to the agent` + (can(settings.model, "vision") ? "." : " — but the current model can't see images.");
   }
   $("#agentDialog").showModal();
+}
+function openAgentPreset(kind){
+  if(!expOn("agent")){ toast("Turn on the Background agents experiment first (in Settings → Experiments)."); openSettings(); return; }
+  const q = (prompt(kind === "research" ? "What should the research agent investigate?" : "What should the agent crew work on?", "") || "").trim();
+  if(!q) return;
+  let goal;
+  if(kind === "research"){
+    goal = `Research the following thoroughly and write a well-structured, cited report.\n\nQuestion: ${q}\n\n`
+      + "Method: break it into sub-questions; use web_search and search_docs to gather information; use fetch_url "
+      + "to read the most relevant pages; prefer primary sources and note any disagreements. Then write report.md "
+      + "in the working folder with clear sections and, at the end, a Sources list of the URLs you used with their "
+      + "titles. Cite claims inline (e.g. [1]). Do not invent sources or facts.";
+  } else {
+    goal = `You are the lead of a small team. Break this project into clear sub-tasks and delegate each to a `
+      + `specialist sub-agent with spawn_agent (for example researcher, writer, coder, reviewer), giving each a `
+      + `precise goal. Use check_agent to follow their progress, then integrate their results and deliver the `
+      + `finished result yourself.\n\nProject: ${q}`;
+  }
+  openAgentDialog(goal);
 }
 $("#agentUnit").onchange = () => {};
 $("#agentStart").onclick = async () => {

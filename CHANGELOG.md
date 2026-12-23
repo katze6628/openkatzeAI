@@ -3,6 +3,21 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.43.0 – 23 December 2026
+
+**Deep research, agent crews, and a document pipeline.**
+
+- **Deep research** (command palette): a background agent breaks your question into
+  sub-questions, searches the web and your knowledge base, reads the best sources,
+  and writes a cited `report.md` in the working folder — all local.
+- **Agent crew**: a lead agent splits a project into roles and delegates each to a
+  specialist sub-agent (researcher, writer, coder, reviewer…), then integrates the
+  results. The agents panel now shows this as a **board** — sub-agents nested under
+  the agent that started them, with a count and live status.
+- **Document pipeline**: in Settings → Documentation, point "Ingest a folder" at a
+  folder of mixed files; images and PDFs are OCR'd, audio is transcribed (Whisper),
+  text is read, and it all becomes one searchable, cited knowledge source — locally.
+
 ## 1.42.0 – 23 December 2026
 
 **Your own tools, hands-free voice, and a context breakdown.**
