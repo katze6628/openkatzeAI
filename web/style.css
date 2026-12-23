@@ -150,6 +150,7 @@ label.mini{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:v
 .opinion-tag{font-size:12px;color:var(--accent);font-weight:600;margin-bottom:4px}
 .incognito-banner{background:color-mix(in srgb,var(--accent) 12%,transparent);border:1px solid var(--border);border-radius:8px;padding:8px 12px;font-size:13px;color:var(--muted);margin-bottom:12px}
 #mic.rec{color:#f85149;animation:micpulse 1s infinite}
+#voice.on{color:var(--accent);animation:micpulse 1.4s infinite}
 @keyframes micpulse{50%{opacity:.4}}
 .cmp{position:relative;width:100%;max-height:60vh;overflow:hidden;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
 .cmp img{display:block;width:100%;height:auto}

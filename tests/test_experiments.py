@@ -820,6 +820,26 @@ class AgentImages(Base):
                         "the steering note should appear in the agent conversation")
 
 
+class CustomTools(Base):
+    """User-defined Python tools: saved, listed, and run (model calls them as my_<name>)."""
+    def test_create_and_run(self):
+        s.set_experiment("tools", True)
+        s.tool_create_tool(None, {"name": "doubler", "description": "double x",
+                                  "parameters": {"x": "a number"}, "code": "print(int(args['x']) * 2)"})
+        self.assertTrue(any(t["name"] == "doubler" for t in s.custom_tools()))
+        out = s.run_tool("my_doubler", {"x": 21}, mode="free")     # "free" = no sandbox, runnable in the test
+        self.assertIn("42", out)
+
+    def test_bad_code_rejected(self):
+        with self.assertRaises(s.ToolError):
+            s.tool_create_tool(None, {"name": "bad", "code": "print("})
+
+    def test_delete(self):
+        s.tool_create_tool(None, {"name": "temp", "code": "print('hi')"})
+        s.tool_delete_tool(None, {"name": "temp"})
+        self.assertFalse(any(t["name"] == "temp" for t in s.custom_tools()))
+
+
 class ForgetConversation(Base):
     """Deleting a conversation also wipes it from the semantic search index."""
     def test_delete_purges_conv_index(self):

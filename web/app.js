@@ -1553,6 +1553,10 @@ async function send(){
   box.value = ""; autosize();
   drawMessages(); scrollDown(true); save();
   await answer(model);
+  if(voiceMode){
+    const last = [...current.messages].reverse().find(m => m.role === "assistant" && !m._secondOpinion && m.content);
+    speak(last ? last.content : "", () => { if(voiceMode && !busy) startRecording(true); });
+  }
 }
 function stop(){
   if(aborter) aborter.abort();
@@ -1909,7 +1913,15 @@ function drawMeter(){
   m.querySelector("span").textContent = "Memory " + pct + "%";
   m.classList.toggle("full", pct >= 70 && pct < 100);
   m.classList.toggle("over", pct >= 100);
+  const w = can(settings.model, "tools");
+  const sysT = Math.ceil((systemPrompt(w, settings.model) || "").length / CHARS_PER_TOKEN);
+  const toolT = w ? Math.ceil(JSON.stringify(toolList()).length / CHARS_PER_TOKEN) : 0;
+  const histT = Math.max(0, used - sysT - toolT);
   m.title = `Conversation memory: ${measured ? "" : "about "}${used.toLocaleString("en-GB")} of ${ctx.toLocaleString("en-GB")} tokens${measured ? " (counted by the model)" : " (estimated)"}.\n`
+    + `What fills it (estimated):\n`
+    + `  • conversation history: ~${histT.toLocaleString("en-GB")}\n`
+    + `  • system prompt + instructions${current && current.summary ? " + summary" : ""}: ~${sysT.toLocaleString("en-GB")}\n`
+    + `  • tool definitions: ~${toolT.toLocaleString("en-GB")}\n`
     + (current && current.summary ? "An earlier part has already been summarised.\n" : "")
     + `At ${SUMMARISE_AT * 100}% the older part is summarised automatically. Click to summarise now.`;
 }
@@ -2102,6 +2114,7 @@ function paletteCommands(){
     {label: "Prompt library", run: () => openLibrary()},
     {label: "Projects", run: () => openSettings("secProjects")},
     {label: "File changes (review & undo)", run: () => openChanges()},
+    {label: "Custom tools (Python)", run: () => openTools()},
     {label: "Generate image", run: () => openGenerate()},
     {label: "Image gallery", run: () => openGallery()},
     {label: "Documentation (knowledge base)", run: () => openSettings("secDocs")},
@@ -2710,7 +2723,10 @@ drawMemory();
 /* Speech: local Whisper (speak → text) and Piper (read answers aloud). */
 let speechCfg = {enabled: false};
 async function loadSpeech(){ try{ speechCfg = await (await api("/app/speech")).json(); }catch(e){ speechCfg = {enabled: false}; } applySpeech(); }
-function applySpeech(){ const b = $("#mic"); if(b) b.hidden = !(speechCfg.enabled && speechCfg.stt_ready); }
+function applySpeech(){
+  if($("#mic")) $("#mic").hidden = !(speechCfg.enabled && speechCfg.stt_ready);
+  if($("#voice")) $("#voice").hidden = !(speechCfg.enabled && speechCfg.stt_ready && speechCfg.tts_ready);
+}
 function drawSpeech(){
   if(!$("#spEnabled")) return;
   $("#spEnabled").checked = !!speechCfg.enabled;
@@ -2731,39 +2747,76 @@ async function saveSpeech(){
 }
 if($("#spEnabled")) ["#spEnabled", "#spSttBin", "#spSttModel", "#spTtsBin", "#spTtsModel"].forEach(s2 => $(s2).onchange = saveSpeech);
 
-let recorder = null, recChunks = [];
-async function toggleMic(){
+let recorder = null, recChunks = [], voiceMode = false, audioCtx = null;
+function blobToDataUrl(b){ return new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); }); }
+function startVad(stream, onSilence){
+  // Stop recording after a short silence that follows some speech — so hands-free doesn't need a click.
+  try{
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const src = audioCtx.createMediaStreamSource(stream), an = audioCtx.createAnalyser();
+    an.fftSize = 512; src.connect(an);
+    const buf = new Uint8Array(an.fftSize);
+    let spoke = false, lastLoud = Date.now(), stopped = false;
+    const tick = () => {
+      if(stopped) return;
+      an.getByteTimeDomainData(buf);
+      let sum = 0; for(const v of buf){ const d = (v - 128) / 128; sum += d * d; }
+      if(Math.sqrt(sum / buf.length) > 0.045){ spoke = true; lastLoud = Date.now(); }
+      if(spoke && Date.now() - lastLoud > 1800){ onSilence(); return; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    return () => { stopped = true; try{ src.disconnect(); }catch{} };
+  }catch(e){ return () => {}; }
+}
+async function startRecording(auto){
   const b = $("#mic");
-  if(recorder && recorder.state === "recording"){ recorder.stop(); return; }
   try{
     const stream = await navigator.mediaDevices.getUserMedia({audio: true});
     recorder = new MediaRecorder(stream); recChunks = [];
     recorder.ondataavailable = e => { if(e.data.size) recChunks.push(e.data); };
+    const stopVad = auto ? startVad(stream, () => { if(recorder && recorder.state === "recording") recorder.stop(); }) : null;
     recorder.onstop = async () => {
+      if(stopVad) stopVad();
       stream.getTracks().forEach(t => t.stop());
       b.classList.remove("rec"); b.textContent = "🎤";
       const blob = new Blob(recChunks, {type: recorder.mimeType || "audio/webm"});
       if(!blob.size) return;
       b.disabled = true;
       try{
-        const data = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
-        const r = await (await api("/app/speech", {method: "POST", body: JSON.stringify({action: "stt", audio: data})})).json();
+        const r = await (await api("/app/speech", {method: "POST", body: JSON.stringify({action: "stt", audio: await blobToDataUrl(blob)})})).json();
         if(r.error) throw new Error(r.error);
-        const inp = $("#input"); inp.value = (inp.value ? inp.value + " " : "") + (r.text || ""); autosize(); inp.focus();
-      }catch(e){ toast("Transcription failed: " + e.message); }
+        const txt = (r.text || "").trim();
+        if(voiceMode && txt){ $("#input").value = txt; autosize(); send(); }
+        else { const inp = $("#input"); inp.value = (inp.value ? inp.value + " " : "") + txt; autosize(); inp.focus(); }
+      }catch(e){ toast("Transcription failed: " + e.message); stopVoice(); }
       finally{ b.disabled = false; }
     };
     recorder.start(); b.classList.add("rec"); b.textContent = "■";
-  }catch(e){ toast("Could not use the microphone: " + e.message); }
+  }catch(e){ toast("Could not use the microphone: " + e.message); stopVoice(); }
 }
+function toggleMic(){ if(recorder && recorder.state === "recording"){ recorder.stop(); return; } startRecording(false); }
+function stopVoice(){ voiceMode = false; const v = $("#voice"); if(v) v.classList.remove("on"); }
 $("#mic") && ($("#mic").onclick = toggleMic);
-async function speak(text){
-  if(!text) return;
+$("#voice") && ($("#voice").onclick = () => {
+  voiceMode = !voiceMode;
+  $("#voice").classList.toggle("on", voiceMode);
+  if(voiceMode){
+    toast("Hands-free voice on. Speak; I'll listen, answer, and talk back. Click 📞 again to stop.", 6000);
+    if(!busy && !(recorder && recorder.state === "recording")) startRecording(true);
+  } else if(recorder && recorder.state === "recording") recorder.stop();
+});
+async function speak(text, onended){
+  const done = () => { if(onended) onended(); };
+  text = (text || "").replace(/[*_`#>]+/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+  if(!text){ done(); return; }
   try{
     const r = await api("/app/speech", {method: "POST", body: JSON.stringify({action: "tts", text})});
     if(!r.ok){ const e = await r.json().catch(() => ({})); throw new Error(e.error || "failed"); }
-    new Audio(URL.createObjectURL(await r.blob())).play();
-  }catch(e){ toast("Read aloud failed: " + e.message); }
+    const a = new Audio(URL.createObjectURL(await r.blob()));
+    a.onended = done; a.onerror = done;
+    a.play();
+  }catch(e){ toast("Read aloud failed: " + e.message); done(); }
 }
 loadSpeech();
 
@@ -2803,6 +2856,52 @@ function drawGenStyles(){
   });
 }
 
+let toolsCache = [];
+async function openTools(){ await drawTools(); $("#toolClear").onclick(); $("#toolsDialog").showModal(); }
+async function drawTools(){
+  let data = {tools: [], enabled: false};
+  try{ data = await (await api("/app/tools")).json(); }catch(e){ toast(e.message); return; }
+  toolsCache = data.tools || [];
+  $("#toolsEnabled").checked = !!data.enabled;
+  const el = $("#toolsList");
+  el.innerHTML = toolsCache.length ? toolsCache.map((t, i) =>
+    `<div class="bk"><span><b>my_${esc(t.name)}</b><br><span class="explain" style="margin:0">${esc(t.description || "")}</span></span>`
+    + `<span><button class="btn small" data-tooledit="${i}">Edit</button> <button class="btn small danger" data-tooldel="${esc(t.name)}">Delete</button></span></div>`).join("")
+    : `<span class="explain">No custom tools yet.</span>`;
+  el.querySelectorAll("[data-tooledit]").forEach(b => b.onclick = () => {
+    const t = toolsCache[+b.dataset.tooledit]; if(!t) return;
+    $("#toolName").value = t.name; $("#toolDesc").value = t.description || "";
+    const props = (t.parameters || {}).properties || {};
+    $("#toolParams").value = Object.keys(props).map(k => k + ": " + (props[k].description || "")).join("\n");
+    $("#toolCode").value = t.code || ""; $("#toolStatus").textContent = "Editing my_" + t.name;
+  });
+  el.querySelectorAll("[data-tooldel]").forEach(b => b.onclick = async () => {
+    if(!confirm(`Delete my_${b.dataset.tooldel}?`)) return;
+    try{ await api("/app/tools", {method: "POST", body: JSON.stringify({action: "delete", name: b.dataset.tooldel})}); loadExperiments(); drawTools(); }
+    catch(e){ toast(e.message); }
+  });
+}
+$("#toolsEnabled") && ($("#toolsEnabled").onchange = async () => {
+  try{ await api("/app/tools", {method: "POST", body: JSON.stringify({action: "enable", on: $("#toolsEnabled").checked})}); loadExperiments(); }
+  catch(e){ toast(e.message); }
+});
+$("#toolClear") && ($("#toolClear").onclick = () => { $("#toolName").value = ""; $("#toolDesc").value = ""; $("#toolParams").value = ""; $("#toolCode").value = ""; $("#toolStatus").textContent = ""; });
+$("#toolSave") && ($("#toolSave").onclick = async () => {
+  const name = $("#toolName").value.trim().toLowerCase();
+  const code = $("#toolCode").value;
+  if(!name || !code.trim()){ toast("Give the tool a name and some code."); return; }
+  const props = {};
+  $("#toolParams").value.split("\n").map(l => l.trim()).filter(Boolean).forEach(l => {
+    const m = l.split(":"); const pn = m[0].trim(); if(pn) props[pn] = {type: "string", description: (m.slice(1).join(":") || "").trim()};
+  });
+  try{
+    const r = await (await api("/app/tools", {method: "POST", body: JSON.stringify({action: "save", name, description: $("#toolDesc").value,
+      parameters: {type: "object", properties: props, required: Object.keys(props)}, code})})).json();
+    if(r.error) throw new Error(r.error);
+    if(!r.enabled){ await api("/app/tools", {method: "POST", body: JSON.stringify({action: "enable", on: true})}); $("#toolsEnabled").checked = true; }
+    $("#toolStatus").textContent = `Saved my_${name}.`; loadExperiments(); drawTools();
+  }catch(e){ $("#toolStatus").textContent = e.message; }
+});
 async function imgObjUrl(id){ return URL.createObjectURL(await (await api("/app/image/view?id=" + encodeURIComponent(id))).blob()); }
 async function openCompare(aId, bId, aLabel, bLabel){
   try{ $("#cmpFront").src = await imgObjUrl(aId); $("#cmpBack").src = await imgObjUrl(bId); }

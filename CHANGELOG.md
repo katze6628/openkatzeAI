@@ -3,6 +3,23 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.42.0 – 23 December 2026
+
+**Your own tools, hands-free voice, and a context breakdown.**
+
+- **Custom tools (Python)**: a new editor (command palette → "Custom tools") where
+  you write a small Python tool — name, description, parameters, code — that the
+  model can call as `my_<name>`. It runs in the command sandbox; its arguments
+  arrive in a dict `args` and it prints its result. Saving one switches on the
+  tools capability so the model can use it.
+- **Hands-free voice**: a 📞 button (when speech is set up) starts a continuous
+  loop — you speak, it transcribes and sends, answers, reads the answer aloud, and
+  listens again. It stops listening on its own after a short silence, so no
+  clicking.
+- **Context breakdown**: the memory meter's tooltip now shows what is filling the
+  context window — conversation history, system prompt, and tool definitions —
+  not just the total.
+
 ## 1.41.0 – 23 December 2026
 
 **One-command speech setup.**

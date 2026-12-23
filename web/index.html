@@ -50,6 +50,7 @@
         <input type="file" id="fileInput" multiple hidden>
         <textarea id="input" rows="1" placeholder="Ask anything…"></textarea>
         <button id="mic" title="Speak (local Whisper)" hidden>🎤</button>
+        <button id="voice" title="Hands-free voice conversation" hidden>📞</button>
         <button id="send" title="Send (Enter)">↑</button>
       </div>
     </div>
@@ -82,6 +83,23 @@
     <div class="row2" style="margin-top:8px"><label class="mini">Count <input id="genN" type="number" min="1" max="4" value="1" style="width:60px"></label>
       <button class="btn primary" id="genRun">Generate</button></div>
     <div id="genResult" style="margin-top:10px"></div>
+  </div>
+</dialog>
+
+<dialog id="toolsDialog">
+  <div class="dhead"><h2>Custom tools</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <p class="explain">Write a small Python tool the model can call. The code gets its arguments in a dict <code>args</code> and must <code>print(...)</code> its result. It runs in the command sandbox — the same one used for running code.</p>
+    <label class="inline"><input type="checkbox" id="toolsEnabled"> Let the model use custom tools</label>
+    <div id="toolsList" style="margin-top:10px"></div>
+    <hr style="border:none;border-top:1px solid var(--border);margin:12px 0">
+    <div class="row2" style="flex-wrap:wrap"><label class="mini">Name <input id="toolName" placeholder="read_rss" style="width:150px"></label>
+      <label class="mini" style="flex:1">Description <input id="toolDesc" placeholder="What it does, so the model knows when to use it" style="width:100%"></label></div>
+    <label class="mini" style="display:block;margin-top:8px">Parameters (one per line, as <code>name: description</code>)</label>
+    <textarea id="toolParams" spellcheck="false" placeholder="url: the feed address" style="width:100%;min-height:50px"></textarea>
+    <label class="mini" style="display:block;margin-top:8px">Python code</label>
+    <textarea id="toolCode" spellcheck="false" placeholder="import urllib.request&#10;print(urllib.request.urlopen(args['url']).read()[:2000].decode('utf-8','replace'))" style="width:100%;min-height:140px;font-family:var(--mono)"></textarea>
+    <div class="row2" style="margin-top:8px"><button class="btn primary" id="toolSave">Save tool</button><button class="btn" id="toolClear">Clear</button><span id="toolStatus" class="explain" style="margin:0"></span></div>
   </div>
 </dialog>
 

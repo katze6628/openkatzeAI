@@ -4612,6 +4612,8 @@ class Handler(SimpleHTTPRequestHandler):
                                                 "running": bool(b and b.running())},
                                     "tools": [{k: t[k] for k in ("name", "description", "parameters", "created")} for t in custom_tools()],
                                     "agents": [agent_public(j) for j in AGENTS.values()]})
+        if url.path == "/app/tools":
+            return self._json(200, {"tools": custom_tools(), "enabled": experiment_on("tools")})
         if url.path == "/app/experiments/log":
             return self._json(200, {"entries": exp_log_read()})
         if url.path == "/app/version":
@@ -4828,6 +4830,23 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError:
                 req = {}
             return self._json(200, {"unloaded": models_unload((req or {}).get("model"))})
+        if self.path == "/app/tools":
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            if not isinstance(req, dict):
+                req = {}
+            act = str(req.get("action") or "")
+            if act == "save":
+                tool_create_tool(None, req)
+            elif act == "delete":
+                tool_delete_tool(None, req)
+            elif act == "enable":
+                set_experiment("tools", bool(req.get("on")))
+            else:
+                raise ToolError("Unknown tools action.")
+            return self._json(200, {"tools": custom_tools(), "enabled": experiment_on("tools")})
         if self.path == "/app/speech":
             try:
                 req = json.loads(self._body() or b"{}")
