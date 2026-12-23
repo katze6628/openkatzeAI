@@ -1267,6 +1267,7 @@ def tool_search_docs(_base, args):
 IMAGE_DEFAULTS = {"enabled": False, "manage": False, "endpoint": "http://127.0.0.1:7860", "api": "a1111",
                   "steps": 25, "width": 512, "height": 512, "negative": "", "sampler": "", "scheduler": "normal",
                   "cfg_scale": 7.0, "model": "", "free_vram": False,
+                  "video_model": "", "video_frames": 14, "video_fps": 8, "video_motion": 127,
                   "styles": [{"name": "Photo", "text": "photorealistic, 50mm, soft natural light, highly detailed"},
                              {"name": "Anime", "text": "anime style, clean lineart, vibrant colors, cel shading"},
                              {"name": "Oil painting", "text": "oil painting, visible brush strokes, rich texture"},
@@ -1621,6 +1622,18 @@ def image_bytes(iid):
         raise ToolError("That image is no longer available.")
 
 
+def image_file(iid):
+    """Return (bytes, content_type) for a stored image or video."""
+    if not re.fullmatch(r"[0-9a-f]{16}", iid or ""):
+        raise ToolError("Bad image id.")
+    for ext, ctype in ((".mp4", "video/mp4"), (".png", "image/png")):
+        p = os.path.join(_img_store(), iid + ext)
+        if os.path.exists(p):
+            with open(p, "rb") as f:
+                return f.read(), ctype
+    raise ToolError("That file is no longer available.")
+
+
 def image_gallery():
     """Every stored image with the settings that made it, newest first — for reproducing or varying later."""
     items = []
@@ -1646,7 +1659,7 @@ def image_gallery():
 def image_delete(iid):
     if not re.fullmatch(r"[0-9a-f]{16}", iid or ""):
         raise ToolError("Bad image id.")
-    for ext in (".png", ".json"):
+    for ext in (".png", ".mp4", ".json"):
         try:
             os.remove(os.path.join(_img_store(), iid + ext))
         except OSError:
@@ -1762,6 +1775,96 @@ def image_outpaint(iid, prompt="", pad=128, denoise=1.0):
     blob = base64.b64decode(_comfy_run(url, graph)[0])
     nid = _img_save(blob, {"prompt": prompt, "op": "outpaint", "parent": iid, "pad": pad, "api": api, "seed": seed})
     return {"images": [{"id": nid}]}
+
+
+def _frames_to_mp4(frames_b64, fps):
+    """Assemble PNG frames (base64) into an H.264 mp4 with ffmpeg; returns the mp4 bytes."""
+    if not shutil.which("ffmpeg"):
+        raise ToolError("ffmpeg isn't installed, so the frames can't be turned into a video. Install ffmpeg.")
+    d = tempfile.mkdtemp()
+    try:
+        for i, b in enumerate(frames_b64):
+            raw = b.split(",", 1)[1] if "," in b else b
+            with open(os.path.join(d, f"f{i:05d}.png"), "wb") as f:
+                f.write(base64.b64decode(raw))
+        out = os.path.join(d, "out.mp4")
+        r = subprocess.run(["ffmpeg", "-y", "-framerate", str(max(1, int(fps))), "-i", os.path.join(d, "f%05d.png"),
+                            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                            "-movflags", "+faststart", out], capture_output=True, timeout=300)
+        if not os.path.exists(out) or os.path.getsize(out) == 0:
+            raise ToolError("ffmpeg could not build the video: " + r.stderr.decode("utf-8", "replace")[-300:])
+        with open(out, "rb") as f:
+            return f.read()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _vid_save(mp4, meta):
+    iid = secrets.token_hex(8)
+    private_dir(_img_store())
+    with open(os.path.join(_img_store(), iid + ".mp4"), "wb") as f:
+        f.write(mp4)
+    m = dict(meta, id=iid, video=True, ts=time.time())
+    try:
+        with open(os.path.join(_img_store(), iid + ".json"), "w", encoding="utf-8") as f:
+            json.dump(m, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return iid
+
+
+def video_generate(opts=None):
+    """Animate a still image into a short video with Stable Video Diffusion on local ComfyUI (core nodes only)."""
+    opts = opts or {}
+    cfg = image_config_load()
+    if not cfg.get("enabled"):
+        raise ToolError("Image generation is switched off.")
+    url, api = _image_target(cfg)
+    if api != "comfyui":
+        raise ToolError("Video generation needs ComfyUI. Switch the image API to ComfyUI (it uses Stable Video "
+                        "Diffusion, which runs on ComfyUI's built-in nodes).")
+    svd = cfg.get("video_model") or next((m for m in _comfy_models(url) if "svd" in m.lower()), "")
+    if not svd:
+        raise ToolError("No video model found. Put a Stable Video Diffusion checkpoint (e.g. svd_xt.safetensors) in "
+                        "ComfyUI's models/checkpoints, or run  bash install-image.sh --video  — then set it in "
+                        "Settings → Image generation.")
+    # Starting image: a gallery image id, or raw base64.
+    if opts.get("image_id"):
+        src = image_bytes(opts["image_id"])
+    elif opts.get("init_image"):
+        b = opts["init_image"]
+        src = base64.b64decode(b.split(",", 1)[1] if "," in b else b)
+    else:
+        raise ToolError("Give a starting image to animate.")
+    frames = max(2, min(int(opts.get("frames") or cfg.get("video_frames") or 14), 60))
+    fps = max(1, min(int(opts.get("fps") or cfg.get("video_fps") or 8), 30))
+    motion = max(1, min(int(opts.get("motion") or cfg.get("video_motion") or 127), 255))
+    width = max(256, min(int(opts.get("width") or 1024), 2048))
+    height = max(256, min(int(opts.get("height") or 576), 2048))
+    if cfg.get("free_vram"):
+        try:
+            models_unload()
+        except Exception:
+            pass
+    name = _comfy_upload(url, src)
+    graph = {
+        "15": {"class_type": "ImageOnlyCheckpointLoader", "inputs": {"ckpt_name": svd}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": name}},
+        "12": {"class_type": "SVD_img2vid_Conditioning", "inputs": {"clip_vision": ["15", 1], "init_image": ["10", 0],
+               "vae": ["15", 2], "width": width, "height": height, "video_frames": frames,
+               "motion_bucket_id": motion, "fps": fps, "augmentation_level": 0.0}},
+        "14": {"class_type": "VideoLinearCFGGuidance", "inputs": {"model": ["15", 0], "min_cfg": 1.0}},
+        "3": {"class_type": "KSampler", "inputs": {"seed": secrets.randbelow(2**53), "steps": 20, "cfg": 2.5,
+              "sampler_name": "euler", "scheduler": "karras", "denoise": 1.0, "model": ["14", 0],
+              "positive": ["12", 0], "negative": ["12", 1], "latent_image": ["12", 2]}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["15", 2]}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "okai_vid", "images": ["8", 0]}},
+    }
+    mp4 = _frames_to_mp4(_comfy_run(url, graph), fps)
+    nid = _vid_save(mp4, {"prompt": (opts.get("prompt") or (_img_meta(opts.get("image_id", "")) or {}).get("prompt") or ""),
+                          "op": "video", "parent": opts.get("image_id"), "width": width, "height": height,
+                          "frames": frames, "fps": fps})
+    return {"images": [{"id": nid, "video": True}]}
 
 
 def image_interrogate(b64, model):
@@ -4716,9 +4819,9 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, speech_status())
         if url.path == "/app/image/view":
             iid = urllib.parse.parse_qs(url.query).get("id", [""])[0]
-            blob = image_bytes(iid)
+            blob, ctype = image_file(iid)
             self.send_response(200)
-            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(blob)))
             self.send_header("Cache-Control", "private, max-age=86400")
             self.end_headers()
@@ -4884,6 +4987,8 @@ class Handler(SimpleHTTPRequestHandler):
                                                       req.get("pad") or 128, req.get("denoise") or 1.0))
             if action == "interrogate":
                 return self._json(200, image_interrogate(req.get("image") or "", req.get("model") or ""))
+            if action == "video":
+                return self._json(200, video_generate(req))
             raise ToolError("Unknown image action.")
         if self.path == "/app/models/unload":
             try:

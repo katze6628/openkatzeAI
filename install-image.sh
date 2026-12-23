@@ -8,6 +8,7 @@
 #   --engine comfyui  ComfyUI (node-based; OpenKatzeAI drives it with a standard text-to-image workflow)
 # Optionally download a small starter model:
 #   --download-model  also download an SD 1.5 checkpoint (~4 GB) so you can generate right away
+#   --video           also download a Stable Video Diffusion model (~9 GB) for video generation (ComfyUI only)
 #
 # Environment variable equivalents:
 #   OPENKATZEAI_IMAGE_ENGINE=forge|a1111|comfyui
@@ -25,15 +26,18 @@ cd "$(dirname "$0")"
 
 ENGINE="${OPENKATZEAI_IMAGE_ENGINE:-forge}"
 DOWNLOAD_MODEL="${OPENKATZEAI_IMAGE_DOWNLOAD_MODEL:-}"
+DO_VIDEO=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --engine) ENGINE="$2"; shift 2 ;;
     --engine=*) ENGINE="${1#*=}"; shift ;;
     --download-model) DOWNLOAD_MODEL=1; shift ;;
+    --video) DO_VIDEO=1; shift ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1"; exit 1 ;;
   esac
 done
+VIDEO_URL="${OPENKATZEAI_VIDEO_MODEL_URL:-https://huggingface.co/stabilityai/stable-video-diffusion-img2vid-xt/resolve/main/svd_xt.safetensors}"
 
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/openkatzeai/image"
 PORT="${OPENKATZEAI_IMAGE_PORT:-7861}"
@@ -124,6 +128,25 @@ if [ -n "$DOWNLOAD_MODEL" ] && ! have_model; then
     echo "      Model saved: $OUT"
   else
     echo "      Could not download the model (link may have changed). Add one by hand instead."; rm -f "$OUT" 2>/dev/null || true
+  fi
+fi
+
+# Optional video model (Stable Video Diffusion) for ComfyUI video generation.
+if [ -n "$DO_VIDEO" ]; then
+  if [ "$KIND" != "comfy" ]; then
+    echo "      Video generation needs ComfyUI; re-run with --engine comfyui --video. Skipping the video model."
+  else
+    VOUT="$MODELS/$(basename "$VIDEO_URL")"
+    if [ -f "$VOUT" ]; then
+      echo "      Video model already present: $VOUT"
+    else
+      echo "      Downloading the Stable Video Diffusion model (~9 GB)..."
+      if curl -L -C - --fail -o "$VOUT" "$VIDEO_URL" && [ "$(stat -c%s "$VOUT" 2>/dev/null || echo 0)" -ge 104857600 ]; then
+        echo "      Video model saved: $VOUT"
+      else
+        echo "      Could not download the video model. Put an SVD checkpoint in $MODELS by hand."; rm -f "$VOUT" 2>/dev/null || true
+      fi
+    fi
   fi
 fi
 

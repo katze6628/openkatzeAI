@@ -2119,6 +2119,7 @@ function paletteCommands(){
     {label: "Custom tools (Python)", run: () => openTools()},
     {label: "Generate image", run: () => openGenerate()},
     {label: "Image gallery", run: () => openGallery()},
+    {label: "Generate video (text → animate)", run: () => openTextVideo()},
     {label: "Documentation (knowledge base)", run: () => openSettings("secDocs")},
     {label: "Tool permissions", run: () => openSettings("secToolPerms")},
     {label: "Activity in this chat", run: () => openActivity()},
@@ -2927,6 +2928,20 @@ async function openCompare(aId, bId, aLabel, bLabel){
   $("#cmpRange").oninput = () => set(+$("#cmpRange").value);
   $("#compareDialog").showModal();
 }
+async function openTextVideo(){
+  if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
+  const q = (prompt("Describe the video. A still image is generated first, then animated into a short clip.", "") || "").trim();
+  if(!q) return;
+  try{
+    toast("Making the first frame…", 4000);
+    const g = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "generate", prompt: q, width: 1024, height: 576})})).json();
+    if(g.error) throw new Error(g.error);
+    toast("Animating — this can take a while on the GPU…", 6000);
+    const v = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "video", image_id: g.images[0].id, prompt: q})})).json();
+    if(v.error) throw new Error(v.error);
+    openGallery();
+  }catch(e){ toast("Video failed: " + e.message); }
+}
 async function openGallery(){
   if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
   await drawGallery();
@@ -2939,18 +2954,30 @@ async function drawGallery(){
   try{ list = (await (await api("/app/image/gallery")).json()).images || []; }
   catch(e){ el.innerHTML = `<span class="explain">${esc(e.message)}</span>`; return; }
   if(!list.length){ el.innerHTML = `<div class="empty">No images yet. Generate one and it shows up here.</div>`; return; }
-  el.innerHTML = list.map(m =>
-    `<div class="gcard"><img data-imgid="${esc(m.id)}" alt="generated image">`
-    + `<div class="gmeta"><div class="gp" title="${esc(m.prompt || "")}">${esc((m.prompt || "").slice(0, 80))}</div>`
-    + `<div class="explain" style="margin:0">${m.width}×${m.height} · seed ${esc(String(m.seed))}${m.img2img ? " · img2img" : ""}</div>`
-    + `<div class="row2" style="margin-top:4px;flex-wrap:wrap;gap:4px">`
-    + `<button class="btn small" data-repro="${esc(m.id)}">Reproduce</button>`
-    + `<button class="btn small" data-vary="${esc(m.id)}">Vary</button>`
-    + `<button class="btn small" data-useinit="${esc(m.id)}">Use as start</button>`
-    + `<button class="btn small" data-upscale="${esc(m.id)}">Upscale 2×</button>`
-    + `<button class="btn small" data-outpaint="${esc(m.id)}">Outpaint</button>`
-    + (m.parent ? `<button class="btn small" data-cmp="${esc(m.id)}">Compare</button>` : "")
-    + `<button class="btn small danger" data-del="${esc(m.id)}">Delete</button></div></div></div>`).join("");
+  el.innerHTML = list.map(m => {
+    const media = m.video
+      ? `<video data-vidid="${esc(m.id)}" controls loop muted playsinline preload="metadata"></video>`
+      : `<img data-imgid="${esc(m.id)}" alt="generated image">`;
+    const meta = m.video ? `${m.width}×${m.height} · ${m.frames || "?"} frames · ${m.fps || "?"} fps · video`
+      : `${m.width}×${m.height} · seed ${esc(String(m.seed))}${m.img2img ? " · img2img" : ""}`;
+    const btns = m.video
+      ? `<button class="btn small danger" data-del="${esc(m.id)}">Delete</button>`
+      : `<button class="btn small" data-repro="${esc(m.id)}">Reproduce</button>`
+        + `<button class="btn small" data-vary="${esc(m.id)}">Vary</button>`
+        + `<button class="btn small" data-useinit="${esc(m.id)}">Use as start</button>`
+        + `<button class="btn small" data-animate="${esc(m.id)}">Animate</button>`
+        + `<button class="btn small" data-upscale="${esc(m.id)}">Upscale 2×</button>`
+        + `<button class="btn small" data-outpaint="${esc(m.id)}">Outpaint</button>`
+        + (m.parent ? `<button class="btn small" data-cmp="${esc(m.id)}">Compare</button>` : "")
+        + `<button class="btn small danger" data-del="${esc(m.id)}">Delete</button>`;
+    return `<div class="gcard">${media}`
+      + `<div class="gmeta"><div class="gp" title="${esc(m.prompt || "")}">${esc((m.prompt || "").slice(0, 80))}</div>`
+      + `<div class="explain" style="margin:0">${meta}</div>`
+      + `<div class="row2" style="margin-top:4px;flex-wrap:wrap;gap:4px">${btns}</div></div></div>`;
+  }).join("");
+  for(const v of el.querySelectorAll("video[data-vidid]")){
+    try{ v.src = await imgObjUrl(v.dataset.vidid); }catch(e){}
+  }
   const byId2 = id => list.find(x => x.id === id);
   loadImages(el);
   el.querySelectorAll("img[data-imgid]").forEach(im => im.onclick = () => { if(im.src){ $("#imageDialog img").src = im.src; $("#imageDialog").showModal(); } });
@@ -2972,6 +2999,7 @@ async function drawGallery(){
     try{ await (await api("/app/image", {method: "POST", body: JSON.stringify(body)})).json(); await drawGallery(); }
     catch(e){ toast(e.message); b.disabled = false; b.textContent = label; }
   };
+  el.querySelectorAll("[data-animate]").forEach(b => b.onclick = () => op(b, {action: "video", image_id: b.dataset.animate}, "Animating (this can take a while)"));
   el.querySelectorAll("[data-upscale]").forEach(b => b.onclick = () => op(b, {action: "upscale", id: b.dataset.upscale, scale: 2}, "Upscaling"));
   el.querySelectorAll("[data-outpaint]").forEach(b => b.onclick = () => {
     const extra = prompt("Outpaint: describe what should appear around the image (optional):", "");

@@ -3,6 +3,18 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.44.0 – 23 December 2026
+
+**Video generation (local).**
+
+- Turn a still into a short **video** with Stable Video Diffusion on local ComfyUI
+  — built-in nodes only, no extra plug-ins. Frames are assembled into an **mp4**
+  with ffmpeg and land in the gallery, which now plays videos inline.
+- **Animate** button on every gallery image, and **"Generate video (text →
+  animate)"** in the command palette (it makes a still first, then animates it).
+- `install-image.sh --video` downloads a Stable Video Diffusion model into ComfyUI
+  so it works after one restart. Frames, fps and motion are configurable.
+
 ## 1.43.0 – 23 December 2026
 
 **Deep research, agent crews, and a document pipeline.**

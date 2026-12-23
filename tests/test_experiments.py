@@ -1000,8 +1000,8 @@ class ImageGen(Base):
         self.assertTrue(r["ok"])
         self.assertIn("test-sd", r["models"])
 
-    def _serve_comfy(self, captured):
-        png = base64.b64decode(self.PNG)
+    def _serve_comfy(self, captured, png_b64=None):
+        png = base64.b64decode(png_b64 or self.PNG)
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -1230,6 +1230,34 @@ class ImageGen(Base):
         self.assertEqual(loaded[0]["name"], "qwen")
         self.assertEqual(s.models_unload(), ["qwen"])
         self.assertEqual(calls[0]["keep_alive"], 0)
+
+    def test_video_generate_makes_mp4(self):
+        import shutil as _sh
+        if not _sh.which("ffmpeg"):
+            self.skipTest("ffmpeg not installed")
+        from PIL import Image
+        buf = io.BytesIO(); Image.new("RGB", (64, 64), "white").save(buf, "PNG")
+        frame = base64.b64encode(buf.getvalue()).decode()
+        cap = {}
+        port = self._serve_comfy(cap, frame)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui", "video_model": "svd_xt.safetensors"})
+        src = s.image_generate("a tree")["images"][0]["id"]
+        res = s.video_generate({"image_id": src, "frames": 3, "fps": 6})
+        vid = res["images"][0]
+        self.assertTrue(vid["video"])
+        blob, ctype = s.image_file(vid["id"])
+        self.assertEqual(ctype, "video/mp4")
+        self.assertIn(b"ftyp", blob[:32])                       # an MP4 container
+        self.assertEqual(cap["graph"]["12"]["class_type"], "SVD_img2vid_Conditioning")
+        self.assertEqual(cap["graph"]["12"]["inputs"]["video_frames"], 3)
+
+    def test_video_rejected_without_comfyui(self):
+        cap = {}
+        port = self._serve(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111"})
+        src = s.image_generate("x")["images"][0]["id"]
+        with self.assertRaises(s.ToolError):
+            s.video_generate({"image_id": src})
 
     def test_managed_engine_detection(self):
         orig = s.LocalImage.DIR
