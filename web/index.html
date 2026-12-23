@@ -370,7 +370,7 @@
 
     <details class="section" id="secSpeech">
       <summary>Speech (talk &amp; listen)</summary>
-      <p class="explain">Fully local speech: Whisper turns your voice into text, Piper reads answers aloud. Nothing is sent anywhere. Install whisper.cpp and piper, then point to their programs and models below.</p>
+      <p class="explain">Fully local speech: Whisper turns your voice into text, Piper reads answers aloud. Nothing is sent anywhere. Quickest setup: in the OpenKatzeAI folder run <code>bash install-speech.sh</code> (it builds whisper.cpp, downloads piper and the models, and fills in the fields below), then restart. Or set the programs and models by hand.</p>
       <label class="inline"><input type="checkbox" id="spEnabled"> Enable speech (adds a mic button and a read-aloud button)</label>
       <div class="row2" style="margin-top:8px;flex-wrap:wrap">
         <label class="mini">Whisper program <input id="spSttBin" placeholder="whisper-cli" style="width:130px"></label>

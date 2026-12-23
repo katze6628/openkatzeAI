@@ -3,6 +3,15 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.41.0 – 23 December 2026
+
+**One-command speech setup.**
+
+- New **install-speech.sh** builds whisper.cpp, downloads piper and both models
+  (`--whisper-model`, `--voice` to choose), and fills in Settings → Speech for
+  you — so local talk-and-listen works after one restart, the same way the image
+  server does. Run it with `--no-stt` or `--no-tts` to install just one half.
+
 ## 1.40.0 – 23 December 2026
 
 **Scan documents (OCR), and talk & listen — all local.**
