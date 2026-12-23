@@ -146,6 +146,12 @@ label.mini{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:v
 .gcard .gp{font-size:12.5px;max-height:34px;overflow:hidden}
 .chat.child{font-size:13px}
 .branchmark{color:var(--accent);margin-right:5px;opacity:.8}
+.cmp{position:relative;width:100%;max-height:60vh;overflow:hidden;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
+.cmp img{display:block;width:100%;height:auto}
+.cmp #cmpFrontWrap{position:absolute;inset:0}
+.cmp #cmpFront{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.cmp #cmpBack{object-fit:contain}
+.cmp #cmpLine{position:absolute;top:0;bottom:0;width:2px;background:var(--accent);left:50%;pointer-events:none}
 #genDialog textarea{width:100%;min-height:90px;resize:vertical}
 .ask{border:2px solid var(--text);border-radius:12px;padding:12px 14px;margin:0 0 12px}
 .ask pre{background:var(--code);border-radius:8px;padding:8px 10px;white-space:pre-wrap;word-wrap:break-word;max-height:260px;overflow:auto;font:13px var(--mono);margin:8px 0}

@@ -1065,6 +1065,37 @@ class ImageGen(Base):
         with self.assertRaises(s.ToolError):
             s.image_outpaint(src, "", 100)
 
+    def test_interrogate_uses_vision_model(self):
+        got = {}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                got.update(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}"))
+                b = json.dumps({"message": {"content": "a castle on a hill, dramatic sky, oil painting"}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        oh, op = s.OLLAMA_HOST, s.OLLAMA_PORT
+        s.OLLAMA_HOST, s.OLLAMA_PORT = "127.0.0.1", srv.server_address[1]
+        self.addCleanup(lambda: (setattr(s, "OLLAMA_HOST", oh), setattr(s, "OLLAMA_PORT", op)))
+        r = s.image_interrogate("data:image/png;base64," + self.PNG, "llava")
+        self.assertIn("castle", r["prompt"])
+        self.assertEqual(got["model"], "llava")
+        self.assertEqual(got["messages"][0]["images"], [self.PNG])   # data: prefix stripped
+
+    def test_styles_persist_via_config(self):
+        s.image_config_save({"styles": [{"name": "Noir", "text": "black and white, high contrast"}]})
+        self.assertEqual(s.image_config_load()["styles"], [{"name": "Noir", "text": "black and white, high contrast"}])
+
     def test_models_loaded_and_unload(self):
         calls = []
 

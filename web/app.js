@@ -2540,6 +2540,7 @@ function drawImage(){
   $("#imgNegative").value = imageCfg.negative || "";
   $("#imgModel").value = imageCfg.model || "";
   $("#imgEndpointRow").style.display = imageCfg.manage ? "none" : "";
+  drawStyles();
   const st = $("#imgManageStatus");
   if(imageCfg.manage){
     st.textContent = !imageCfg.managed_installed
@@ -2558,6 +2559,25 @@ async function saveImageCfg(){
   try{ imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: patch})})).json(); drawImage(); }
   catch(e){ toast(e.message); }
 }
+function drawStyles(){
+  const el = $("#styleList"); if(!el) return;
+  const styles = imageCfg.styles || [];
+  el.innerHTML = styles.length ? styles.map((st, i) =>
+    `<span class="chip">${esc(st.name)}<button data-stdel="${i}" title="Remove">×</button></span>`).join("")
+    : `<span class="explain" style="margin:0">No styles yet.</span>`;
+  el.querySelectorAll("[data-stdel]").forEach(b => b.onclick = async () => {
+    const list = (imageCfg.styles || []).slice(); list.splice(+b.dataset.stdel, 1);
+    imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: {styles: list}})})).json();
+    drawStyles(); drawGenStyles();
+  });
+}
+if($("#styleAdd")) $("#styleAdd").onclick = async () => {
+  const name = $("#styleName").value.trim(), text = $("#styleText").value.trim();
+  if(!name || !text){ toast("Give the style a name and a prompt fragment."); return; }
+  const list = (imageCfg.styles || []).slice(); list.push({name, text});
+  imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: {styles: list}})})).json();
+  $("#styleName").value = ""; $("#styleText").value = ""; drawStyles(); drawGenStyles();
+};
 if($("#imgEnabled")){
   ["#imgEnabled", "#imgManage", "#imgApi"].forEach(s2 => $(s2).onchange = saveImageCfg);
   ["#imgEndpoint", "#imgSteps", "#imgCfg", "#imgW", "#imgH", "#imgSampler", "#imgScheduler", "#imgNegative", "#imgModel"].forEach(s2 => $(s2).onchange = saveImageCfg);
@@ -2617,18 +2637,47 @@ async function openGenerate(prefill){
   if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
   $("#genPrompt").value = prefill || "";
   $("#genResult").innerHTML = "";
-  genInitData = ""; $("#genInit").value = ""; $("#genStrengthWrap").hidden = true;
-  loadImageOptions();
+  genInitData = ""; $("#genInit").value = ""; $("#genStrengthWrap").hidden = true; $("#genInterrogate").hidden = true;
+  loadImageOptions(); drawGenStyles();
   $("#genDialog").showModal();
 }
 $("#genInit") && ($("#genInit").onchange = async () => {
   const f = $("#genInit").files[0];
-  if(!f){ genInitData = ""; $("#genStrengthWrap").hidden = true; return; }
+  if(!f){ genInitData = ""; $("#genStrengthWrap").hidden = true; $("#genInterrogate").hidden = true; return; }
   genInitData = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
-  $("#genStrengthWrap").hidden = false;
+  $("#genStrengthWrap").hidden = false; $("#genInterrogate").hidden = false;
 });
 $("#genDenoise") && ($("#genDenoise").oninput = () => { $("#genDenoiseVal").textContent = (+$("#genDenoise").value).toFixed(2); });
+$("#genInterrogate") && ($("#genInterrogate").onclick = async () => {
+  if(!genInitData){ toast("Choose a starting image first."); return; }
+  if(!can(settings.model, "vision")){ toast("The current model can't see images — switch to a vision model."); return; }
+  const b = $("#genInterrogate"); b.disabled = true; b.textContent = "Reading image…";
+  try{
+    const r = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "interrogate", image: genInitData, model: settings.model})})).json();
+    if(r.error) throw new Error(r.error);
+    $("#genPrompt").value = r.prompt || "";
+  }catch(e){ toast(e.message); }
+  finally{ b.disabled = false; b.textContent = "Get prompt from image"; }
+});
+function drawGenStyles(){
+  const el = $("#genStyles"); if(!el) return;
+  el.innerHTML = (imageCfg.styles || []).map((st, i) => `<button class="btn small" data-style="${i}" title="${esc(st.text)}">+ ${esc(st.name)}</button>`).join("");
+  el.querySelectorAll("[data-style]").forEach(b => b.onclick = () => {
+    const st = (imageCfg.styles || [])[+b.dataset.style]; if(!st) return;
+    const p = $("#genPrompt"); p.value = p.value.trim() ? p.value.replace(/\s*,?\s*$/, "") + ", " + st.text : st.text;
+  });
+}
 
+async function imgObjUrl(id){ return URL.createObjectURL(await (await api("/app/image/view?id=" + encodeURIComponent(id))).blob()); }
+async function openCompare(aId, bId, aLabel, bLabel){
+  try{ $("#cmpFront").src = await imgObjUrl(aId); $("#cmpBack").src = await imgObjUrl(bId); }
+  catch(e){ toast(e.message); return; }
+  $("#cmpLabels").textContent = `Left: ${aLabel} · Right: ${bLabel} — drag the slider`;
+  const set = pct => { $("#cmpFront").style.clipPath = `inset(0 ${100 - pct}% 0 0)`; $("#cmpLine").style.left = pct + "%"; };
+  $("#cmpRange").value = 50; set(50);
+  $("#cmpRange").oninput = () => set(+$("#cmpRange").value);
+  $("#compareDialog").showModal();
+}
 async function openGallery(){
   if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
   await drawGallery();
@@ -2651,6 +2700,7 @@ async function drawGallery(){
     + `<button class="btn small" data-useinit="${esc(m.id)}">Use as start</button>`
     + `<button class="btn small" data-upscale="${esc(m.id)}">Upscale 2×</button>`
     + `<button class="btn small" data-outpaint="${esc(m.id)}">Outpaint</button>`
+    + (m.parent ? `<button class="btn small" data-cmp="${esc(m.id)}">Compare</button>` : "")
     + `<button class="btn small danger" data-del="${esc(m.id)}">Delete</button></div></div></div>`).join("");
   const byId2 = id => list.find(x => x.id === id);
   loadImages(el);
@@ -2679,6 +2729,7 @@ async function drawGallery(){
     if(extra === null) return;
     op(b, {action: "outpaint", id: b.dataset.outpaint, prompt: extra, pad: 128}, "Outpainting");
   });
+  el.querySelectorAll("[data-cmp]").forEach(b => b.onclick = () => { const m = byId2(b.dataset.cmp); if(m && m.parent) openCompare(m.parent, m.id, "original", m.op || "result"); });
   el.querySelectorAll("[data-useinit]").forEach(b => b.onclick = async () => {
     try{
       const blob = await (await api("/app/image/view?id=" + encodeURIComponent(b.dataset.useinit))).blob();

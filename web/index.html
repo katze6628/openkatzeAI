@@ -63,8 +63,10 @@
   <div class="dhead"><h2>Generate image</h2><button data-close>×</button></div>
   <div class="dbody">
     <textarea id="genPrompt" spellcheck="false" placeholder="Describe the image: subject, style, composition…"></textarea>
+    <div id="genStyles" class="row2" style="flex-wrap:wrap;gap:6px;margin-top:8px"></div>
     <div class="row2" style="margin-top:8px;flex-wrap:wrap;align-items:center">
       <label class="mini">Start from image <input id="genInit" type="file" accept="image/*" style="width:auto"></label>
+      <button class="btn small" id="genInterrogate" hidden title="Ask the vision model to describe this image as a prompt">Get prompt from image</button>
       <label class="mini" id="genStrengthWrap" hidden>Change amount <input id="genDenoise" type="range" min="0.1" max="1" step="0.05" value="0.6" style="width:120px"><span id="genDenoiseVal">0.60</span></label>
     </div>
     <details style="margin-top:8px"><summary class="explain" style="cursor:pointer">Advanced (override this time only)</summary>
@@ -79,6 +81,15 @@
     <div class="row2" style="margin-top:8px"><label class="mini">Count <input id="genN" type="number" min="1" max="4" value="1" style="width:60px"></label>
       <button class="btn primary" id="genRun">Generate</button></div>
     <div id="genResult" style="margin-top:10px"></div>
+  </div>
+</dialog>
+
+<dialog id="compareDialog">
+  <div class="dhead"><h2>Compare</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <div id="compareStage" class="cmp"><img id="cmpBack" alt=""><div id="cmpFrontWrap"><img id="cmpFront" alt=""></div><div id="cmpLine"></div></div>
+    <input id="cmpRange" type="range" min="0" max="100" value="50" style="width:100%;margin-top:10px">
+    <p class="explain" id="cmpLabels" style="margin-top:4px"></p>
   </div>
 </dialog>
 
@@ -344,6 +355,10 @@
       </div>
       <datalist id="dlSamplers"></datalist><datalist id="dlSchedulers"></datalist><datalist id="dlModels"></datalist>
       <input id="imgNegative" placeholder="Default negative prompt (optional)" style="width:100%;margin-top:8px">
+      <div style="margin-top:10px"><span class="explain" style="margin:0">Style presets (click them in the Generate window to add to a prompt):</span>
+        <div id="styleList" style="margin-top:6px"></div>
+        <div class="row2" style="margin-top:6px"><input id="styleName" placeholder="Name" style="width:120px"><input id="styleText" placeholder="prompt fragment, e.g. watercolor, soft light" style="flex:1"><button class="btn small" id="styleAdd">Add</button></div>
+      </div>
       <div class="row2" style="margin-top:8px"><button class="btn small" id="imgTest">Test connection</button><span id="imgStatus" class="explain" style="margin:0"></span></div>
     </details>
 

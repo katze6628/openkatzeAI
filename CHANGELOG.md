@@ -3,6 +3,20 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.38.0 – 23 December 2026
+
+**Image → prompt, style presets, and a compare slider.**
+
+- **Get prompt from image**: in the Generate window, pick a starting image and
+  have your local vision model describe it as a ready-to-use prompt — works with
+  any image engine, nothing leaves the machine.
+- **Style presets**: save prompt fragments (Photo, Anime, Oil painting… and your
+  own) in Settings, then click them in the Generate window to add them to a
+  prompt.
+- **Compare slider**: images made from another (upscale, outpaint) get a
+  **Compare** button in the gallery that shows original vs result with a draggable
+  before/after divider.
+
 ## 1.37.0 – 23 December 2026
 
 **Upscale & outpaint, and a branch tree in the sidebar.**

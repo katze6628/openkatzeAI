@@ -1147,7 +1147,11 @@ def tool_search_docs(_base, args):
 # --- Image generation: talk to a Stable-Diffusion server the user runs locally (never a cloud service) --------
 IMAGE_DEFAULTS = {"enabled": False, "manage": False, "endpoint": "http://127.0.0.1:7860", "api": "a1111",
                   "steps": 25, "width": 512, "height": 512, "negative": "", "sampler": "", "scheduler": "normal",
-                  "cfg_scale": 7.0, "model": "", "free_vram": False}
+                  "cfg_scale": 7.0, "model": "", "free_vram": False,
+                  "styles": [{"name": "Photo", "text": "photorealistic, 50mm, soft natural light, highly detailed"},
+                             {"name": "Anime", "text": "anime style, clean lineart, vibrant colors, cel shading"},
+                             {"name": "Oil painting", "text": "oil painting, visible brush strokes, rich texture"},
+                             {"name": "3D render", "text": "3D render, octane, studio lighting, subsurface scattering"}]}
 
 
 def image_config_path():
@@ -1639,6 +1643,28 @@ def image_outpaint(iid, prompt="", pad=128, denoise=1.0):
     blob = base64.b64decode(_comfy_run(url, graph)[0])
     nid = _img_save(blob, {"prompt": prompt, "op": "outpaint", "parent": iid, "pad": pad, "api": api, "seed": seed})
     return {"images": [{"id": nid}]}
+
+
+def image_interrogate(b64, model):
+    """Turn an image into a generation prompt using the local vision model (works with any image engine)."""
+    b64 = b64.split(",", 1)[1] if "," in b64 else b64
+    if not b64:
+        raise ToolError("No image was given.")
+    model = (model or "").strip()
+    if not model:
+        raise ToolError("Choose a vision-capable model first.")
+    instr = ("Look at this image and write ONE concise image-generation prompt that could recreate it: "
+             "comma-separated keywords and short phrases covering subject, style, colours, lighting and "
+             "composition. Output only the prompt, nothing else.")
+    try:
+        data = _ollama("/api/chat", {"model": model, "stream": False, "keep_alive": "5m",
+                       "messages": [{"role": "user", "content": instr, "images": [b64]}]}, timeout=120)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ToolError("Could not reach the model: " + str(e))
+    txt = ((data.get("message") or {}).get("content") or "").strip()
+    if not txt:
+        raise ToolError("The model returned no description — is it a vision model?")
+    return {"prompt": txt}
 
 
 def models_loaded():
@@ -2512,7 +2538,8 @@ def _all_conversations():
 
 
 def conversation_list():
-    out = [{k: c.get(k) for k in ("id", "title", "updated", "pinned", "model")} for c in _all_conversations()]
+    out = [{k: c.get(k) for k in ("id", "title", "updated", "pinned", "model", "parent", "agent")}
+           for c in _all_conversations()]
     out.sort(key=lambda c: c.get("updated") or 0, reverse=True)
     return out
 
@@ -4619,6 +4646,8 @@ class Handler(SimpleHTTPRequestHandler):
             if action == "outpaint":
                 return self._json(200, image_outpaint(req.get("id") or "", req.get("prompt") or "",
                                                       req.get("pad") or 128, req.get("denoise") or 1.0))
+            if action == "interrogate":
+                return self._json(200, image_interrogate(req.get("image") or "", req.get("model") or ""))
             raise ToolError("Unknown image action.")
         if self.path == "/app/models/unload":
             try:
