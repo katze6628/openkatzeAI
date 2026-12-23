@@ -817,7 +817,7 @@ async function loadIndex(){
   drawList();
 }
 function updateIndex(c){
-  const e = {id: c.id, title: c.title, updated: c.updated, pinned: !!c.pinned, model: c.model};
+  const e = {id: c.id, title: c.title, updated: c.updated, pinned: !!c.pinned, model: c.model, parent: c.parent || null};
   const i = chatIndex.findIndex(x => x.id === c.id);
   if(i >= 0) chatIndex[i] = e; else chatIndex.unshift(e);
   chatIndex.sort((a, b) => (b.updated || 0) - (a.updated || 0));
@@ -906,32 +906,46 @@ function dayGroup(ts){
   if(diff < 30) return "Previous 30 days";
   return d.toLocaleDateString("en-GB", {month: "long", year: "numeric"});
 }
+function chatRow(c, depth){
+  const d = document.createElement("div");
+  d.className = "chat" + (current && c.id === current.id ? " active" : "") + (depth ? " child" : "");
+  if(depth) d.style.paddingLeft = (10 + depth * 16) + "px";
+  const mark = depth ? `<span class="branchmark" title="Branched from another chat">⑂</span>` : "";
+  d.innerHTML = `<span class="t"><div>${mark}${esc(c.title || "Conversation")}</div>${c.snippet && c.snippet !== c.title ? `<small>${esc(c.snippet)}</small>` : ""}</span>`
+    + `<button title="More">⋯</button>`;
+  d.onclick = () => openChat(c.id);
+  d.querySelector("button").onclick = ev => {
+    ev.stopPropagation();
+    showMenu(ev.currentTarget, [
+      {html: c.pinned ? "Unpin" : "Pin to the top", onClick: () => pinChat(c.id)},
+      {html: "Rename", onClick: () => renameChat(c.id)},
+      {html: "Export as Markdown", onClick: () => exportChat(c.id)},
+      "sep",
+      {html: "Delete", onClick: () => deleteChat(c.id)},
+    ]);
+  };
+  return d;
+}
 function drawList(){
   const el = $("#chatList"); el.innerHTML = "";
   const items = searchResults || chatIndex;
   if(searchResults && !items.length){ el.innerHTML = `<div class="empty">No conversations found.</div>`; return; }
   if(!items.length){ el.innerHTML = `<div class="empty">Your conversations will appear here.</div>`; return; }
+  if(searchResults){ for(const c of items) el.appendChild(chatRow(c, 0)); return; }
+  // Nest branches under their parent (a tree); roots keep the usual pinned/day grouping.
+  const byId = {}; for(const c of items) byId[c.id] = c;
+  const kids = {}; for(const c of items) if(c.parent && byId[c.parent]) (kids[c.parent] = kids[c.parent] || []).push(c);
+  const roots = items.filter(c => !(c.parent && byId[c.parent]));
+  const sorted = [...roots.filter(x => x.pinned), ...roots.filter(x => !x.pinned)];
   let group = null;
-  const sorted = searchResults ? items : [...items.filter(x => x.pinned), ...items.filter(x => !x.pinned)];
+  const addTree = (c, depth) => {
+    el.appendChild(chatRow(c, depth));
+    for(const k of (kids[c.id] || []).sort((a, b) => (b.updated || 0) - (a.updated || 0))) addTree(k, depth + 1);
+  };
   for(const c of sorted){
-    const g = searchResults ? "Results" : c.pinned ? "Pinned" : dayGroup(c.updated);
+    const g = c.pinned ? "Pinned" : dayGroup(c.updated);
     if(g !== group){ group = g; const h = document.createElement("div"); h.className = "group"; h.textContent = g; el.appendChild(h); }
-    const d = document.createElement("div");
-    d.className = "chat" + (current && c.id === current.id ? " active" : "");
-    d.innerHTML = `<span class="t"><div>${esc(c.title || "Conversation")}</div>${c.snippet && c.snippet !== c.title ? `<small>${esc(c.snippet)}</small>` : ""}</span>`
-      + `<button title="More">⋯</button>`;
-    d.onclick = () => openChat(c.id);
-    d.querySelector("button").onclick = ev => {
-      ev.stopPropagation();
-      showMenu(ev.currentTarget, [
-        {html: c.pinned ? "Unpin" : "Pin to the top", onClick: () => pinChat(c.id)},
-        {html: "Rename", onClick: () => renameChat(c.id)},
-        {html: "Export as Markdown", onClick: () => exportChat(c.id)},
-        "sep",
-        {html: "Delete", onClick: () => deleteChat(c.id)},
-      ]);
-    };
-    el.appendChild(d);
+    addTree(c, 0);
   }
 }
 function drawChips(){
@@ -2635,6 +2649,8 @@ async function drawGallery(){
     + `<button class="btn small" data-repro="${esc(m.id)}">Reproduce</button>`
     + `<button class="btn small" data-vary="${esc(m.id)}">Vary</button>`
     + `<button class="btn small" data-useinit="${esc(m.id)}">Use as start</button>`
+    + `<button class="btn small" data-upscale="${esc(m.id)}">Upscale 2×</button>`
+    + `<button class="btn small" data-outpaint="${esc(m.id)}">Outpaint</button>`
     + `<button class="btn small danger" data-del="${esc(m.id)}">Delete</button></div></div></div>`).join("");
   const byId2 = id => list.find(x => x.id === id);
   loadImages(el);
@@ -2651,6 +2667,17 @@ async function drawGallery(){
   el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
     await api("/app/image", {method: "POST", body: JSON.stringify({action: "delete", id: b.dataset.del})}).catch(() => {});
     drawGallery();
+  });
+  const op = async (b, body, verb) => {
+    const label = b.textContent; b.disabled = true; b.textContent = verb + "…";
+    try{ await (await api("/app/image", {method: "POST", body: JSON.stringify(body)})).json(); await drawGallery(); }
+    catch(e){ toast(e.message); b.disabled = false; b.textContent = label; }
+  };
+  el.querySelectorAll("[data-upscale]").forEach(b => b.onclick = () => op(b, {action: "upscale", id: b.dataset.upscale, scale: 2}, "Upscaling"));
+  el.querySelectorAll("[data-outpaint]").forEach(b => b.onclick = () => {
+    const extra = prompt("Outpaint: describe what should appear around the image (optional):", "");
+    if(extra === null) return;
+    op(b, {action: "outpaint", id: b.dataset.outpaint, prompt: extra, pad: 128}, "Outpainting");
   });
   el.querySelectorAll("[data-useinit]").forEach(b => b.onclick = async () => {
     try{

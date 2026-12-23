@@ -3,6 +3,18 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.37.0 – 23 December 2026
+
+**Upscale & outpaint, and a branch tree in the sidebar.**
+
+- **Upscale** any gallery image (2×): an AI upscaler on Forge/A1111
+  (extra-single-image), a quality resize on ComfyUI. **Outpaint** extends an image
+  beyond its edges on ComfyUI (pad + inpaint the new border); you can describe
+  what should appear around it. Results land back in the gallery.
+- **Branch tree**: branched chats now appear nested under the chat they came
+  from in the sidebar, with a ⑂ marker and indentation, so you can see which
+  conversation split from which.
+
 ## 1.36.0 – 23 December 2026
 
 **Image gallery, VRAM control, and conversation branches.**

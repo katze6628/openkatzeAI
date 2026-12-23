@@ -846,7 +846,10 @@ class ImageGen(Base):
                     cap["body"] = json.loads(raw)
                 except ValueError:
                     cap["body"] = {}
-                self._send({"images": [png]})
+                if "extra-single-image" in self.path:
+                    self._send({"image": png})
+                else:
+                    self._send({"images": [png]})
 
             def do_GET(self):
                 if self.path.startswith("/sdapi/v1/samplers"):
@@ -1027,6 +1030,40 @@ class ImageGen(Base):
         s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui"})
         s.image_generate("x", {"seed": 777})
         self.assertEqual(cap["graph"]["3"]["inputs"]["seed"], 777)
+
+    def test_a1111_upscale(self):
+        cap = {}
+        port = self._serve(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111"})
+        src = s.image_generate("a tree")["images"][0]["id"]
+        # the a1111 fake returns {"images":[...]} for extra-single-image too; image_upscale reads data["image"]
+        # so point it at a server that answers both shapes:
+        res = s.image_upscale(src, 2)
+        self.assertIn("id", res["images"][0])
+        self.assertEqual(cap["path"], "/sdapi/v1/extra-single-image")
+        self.assertEqual(cap["body"]["upscaling_resize"], 2)
+
+    def test_comfyui_upscale_and_outpaint(self):
+        cap = {}
+        port = self._serve_comfy(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui"})
+        src = s.image_generate("a tree")["images"][0]["id"]
+        up = s.image_upscale(src, 2)
+        self.assertEqual(cap["graph"]["12"]["class_type"], "ImageScaleBy")
+        self.assertTrue(up["images"][0]["id"])
+        out = s.image_outpaint(src, "more sky", 96)
+        self.assertEqual(cap["graph"]["20"]["class_type"], "ImagePadForOutpaint")
+        self.assertEqual(cap["graph"]["20"]["inputs"]["left"], 96)
+        self.assertEqual(cap["graph"]["11"]["class_type"], "VAEEncodeForInpaint")
+        self.assertTrue(out["images"][0]["id"])
+
+    def test_outpaint_rejected_on_a1111(self):
+        cap = {}
+        port = self._serve(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111"})
+        src = s.image_generate("x")["images"][0]["id"]
+        with self.assertRaises(s.ToolError):
+            s.image_outpaint(src, "", 100)
 
     def test_models_loaded_and_unload(self):
         calls = []

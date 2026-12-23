@@ -45,6 +45,7 @@ import signal
 import socket
 import select
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1335,8 +1336,12 @@ def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampl
         graph["3"]["inputs"]["denoise"] = denoise
     else:
         graph["5"] = {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": n}}
-    client_id = secrets.token_hex(8)
-    res = _image_post(url + "/prompt", {"prompt": graph, "client_id": client_id}, timeout=30)
+    return _comfy_run(url, graph)
+
+
+def _comfy_run(url, graph):
+    """Submit a ComfyUI workflow, wait for it, and return its output images as base64."""
+    res = _image_post(url + "/prompt", {"prompt": graph, "client_id": secrets.token_hex(8)}, timeout=30)
     pid = res.get("prompt_id")
     if not pid:
         raise ToolError("ComfyUI did not accept the workflow: " + json.dumps(res)[:300])
@@ -1366,6 +1371,14 @@ def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampl
         raise ToolError("ComfyUI finished but returned no image (it may still be loading the model, or the "
                         "workflow failed). Check the ComfyUI window.")
     return images
+
+
+def _comfy_ckpt(url, model):
+    ckpt = model or (_comfy_models(url)[:1] or [""])[0]
+    if not ckpt:
+        raise ToolError("ComfyUI has no checkpoint. Put a model in ComfyUI's models/checkpoints folder, or set "
+                        "its exact name in Settings → Image generation.")
+    return ckpt
 
 
 def _img_store():
@@ -1516,6 +1529,116 @@ def image_delete(iid):
         except OSError:
             pass
     return True
+
+
+def _img_meta(iid):
+    try:
+        with open(os.path.join(_img_store(), iid + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _png_size(blob):
+    try:
+        if blob[:8] == b"\x89PNG\r\n\x1a\n":
+            return struct.unpack(">II", blob[16:24])
+    except (struct.error, IndexError):
+        pass
+    return (0, 0)
+
+
+def _img_save(blob, meta):
+    """Store a PNG and its metadata, returning the new id; fills in width/height if not given."""
+    iid = secrets.token_hex(8)
+    private_dir(_img_store())
+    with open(os.path.join(_img_store(), iid + ".png"), "wb") as f:
+        f.write(blob)
+    if not meta.get("width") or not meta.get("height"):
+        w, h = _png_size(blob)
+        meta = dict(meta, width=w, height=h)
+    m = dict(meta, id=iid, ts=time.time())
+    try:
+        with open(os.path.join(_img_store(), iid + ".json"), "w", encoding="utf-8") as f:
+            json.dump(m, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return iid
+
+
+def image_upscale(iid, scale=2.0):
+    """Enlarge an existing image (AI upscaler on A1111/Forge, a quality resize on ComfyUI)."""
+    cfg = image_config_load()
+    if not cfg.get("enabled"):
+        raise ToolError("Image generation is switched off.")
+    try:
+        scale = max(1.0, min(float(scale or 2.0), 4.0))
+    except (ValueError, TypeError):
+        scale = 2.0
+    src = image_bytes(iid)
+    url, api = _image_target(cfg)
+    if api == "a1111":
+        data = _image_post(url + "/sdapi/v1/extra-single-image",
+                           {"image": base64.b64encode(src).decode(), "upscaling_resize": scale,
+                            "upscaler_1": cfg.get("upscaler") or "R-ESRGAN 4x+"}, timeout=300)
+        b64 = data.get("image")
+        if not b64:
+            raise ToolError("The upscaler returned no image.")
+        blob = base64.b64decode(b64.split(",", 1)[1] if "," in b64 else b64)
+    elif api == "comfyui":
+        name = _comfy_upload(url, src)
+        graph = {"10": {"class_type": "LoadImage", "inputs": {"image": name}},
+                 "12": {"class_type": "ImageScaleBy", "inputs": {"image": ["10", 0], "upscale_method": "lanczos", "scale_by": scale}},
+                 "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "openkatzeai", "images": ["12", 0]}}}
+        blob = base64.b64decode(_comfy_run(url, graph)[0])
+    else:
+        raise ToolError("Upscaling isn't supported for the OpenAI-compatible API. Use Forge/A1111 or ComfyUI.")
+    p = _img_meta(iid)
+    nid = _img_save(blob, {"prompt": p.get("prompt") or "", "op": "upscale", "parent": iid, "api": api})
+    return {"images": [{"id": nid}]}
+
+
+def image_outpaint(iid, prompt="", pad=128, denoise=1.0):
+    """Extend an image beyond its edges (ComfyUI only: pad + inpaint the new border)."""
+    cfg = image_config_load()
+    if not cfg.get("enabled"):
+        raise ToolError("Image generation is switched off.")
+    url, api = _image_target(cfg)
+    if api != "comfyui":
+        raise ToolError("Outpainting needs ComfyUI. Switch the image API to ComfyUI to use it.")
+    try:
+        pad = max(16, min(int(pad or 128), 512))
+    except (ValueError, TypeError):
+        pad = 128
+    try:
+        denoise = max(0.3, min(float(denoise or 1.0), 1.0))
+    except (ValueError, TypeError):
+        denoise = 1.0
+    src = image_bytes(iid)
+    p = _img_meta(iid)
+    prompt = (prompt or p.get("prompt") or "").strip() or "extend the scene naturally, matching style and lighting"
+    ckpt = _comfy_ckpt(url, cfg.get("model"))
+    name = _comfy_upload(url, src)
+    seed = secrets.randbelow(2**53)
+    graph = {
+        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": name}},
+        "20": {"class_type": "ImagePadForOutpaint", "inputs": {"image": ["10", 0], "left": pad, "top": pad,
+               "right": pad, "bottom": pad, "feathering": 40}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 1]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": cfg.get("negative") or "", "clip": ["4", 1]}},
+        "11": {"class_type": "VAEEncodeForInpaint", "inputs": {"pixels": ["20", 0], "vae": ["4", 2],
+               "mask": ["20", 1], "grow_mask_by": 16}},
+        "3": {"class_type": "KSampler", "inputs": {"seed": seed, "steps": int(cfg.get("steps") or 25),
+              "cfg": float(cfg.get("cfg_scale") or 7.0), "sampler_name": cfg.get("sampler") or "euler",
+              "scheduler": cfg.get("scheduler") or "normal", "denoise": denoise, "model": ["4", 0],
+              "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["11", 0]}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "openkatzeai", "images": ["8", 0]}},
+    }
+    blob = base64.b64decode(_comfy_run(url, graph)[0])
+    nid = _img_save(blob, {"prompt": prompt, "op": "outpaint", "parent": iid, "pad": pad, "api": api, "seed": seed})
+    return {"images": [{"id": nid}]}
 
 
 def models_loaded():
@@ -4491,6 +4614,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, image_generate(req.get("prompt") or "", req))
             if action == "delete":
                 return self._json(200, {"ok": image_delete(req.get("id") or "")})
+            if action == "upscale":
+                return self._json(200, image_upscale(req.get("id") or "", req.get("scale") or 2.0))
+            if action == "outpaint":
+                return self._json(200, image_outpaint(req.get("id") or "", req.get("prompt") or "",
+                                                      req.get("pad") or 128, req.get("denoise") or 1.0))
             raise ToolError("Unknown image action.")
         if self.path == "/app/models/unload":
             try:
