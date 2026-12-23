@@ -1008,6 +1008,59 @@ class ImageGen(Base):
         self.assertEqual(cap["sampler_name"], "DPM++ 2M")
         self.assertEqual(cap["steps"], 20)
 
+    def test_seed_recorded_in_gallery_and_delete(self):
+        cap = {}
+        port = self._serve(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "a1111"})
+        res = s.image_generate("a tower", {"seed": 12345})
+        self.assertEqual(cap["body"]["seed"], 12345)
+        iid = res["images"][0]["id"]
+        self.assertEqual(res["images"][0]["seed"], 12345)
+        g = s.image_gallery()
+        self.assertTrue(any(x["id"] == iid and x["seed"] == 12345 and x["prompt"] == "a tower" for x in g))
+        s.image_delete(iid)
+        self.assertFalse(any(x["id"] == iid for x in s.image_gallery()))
+
+    def test_comfyui_uses_given_seed(self):
+        cap = {}
+        port = self._serve_comfy(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui"})
+        s.image_generate("x", {"seed": 777})
+        self.assertEqual(cap["graph"]["3"]["inputs"]["seed"], 777)
+
+    def test_models_loaded_and_unload(self):
+        calls = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _j(self, o):
+                b = json.dumps(o).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def do_GET(self):
+                self._j({"models": [{"name": "qwen", "size_vram": 5_000_000_000}]} if self.path.startswith("/api/ps") else {})
+
+            def do_POST(self):
+                calls.append(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}"))
+                self._j({})
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        oh, op = s.OLLAMA_HOST, s.OLLAMA_PORT
+        s.OLLAMA_HOST, s.OLLAMA_PORT = "127.0.0.1", srv.server_address[1]
+        self.addCleanup(lambda: (setattr(s, "OLLAMA_HOST", oh), setattr(s, "OLLAMA_PORT", op)))
+        loaded = s.models_loaded()
+        self.assertEqual(loaded[0]["name"], "qwen")
+        self.assertEqual(s.models_unload(), ["qwen"])
+        self.assertEqual(calls[0]["keep_alive"], 0)
+
     def test_managed_engine_detection(self):
         orig = s.LocalImage.DIR
         d = os.path.join(self.work, "img-comfy")

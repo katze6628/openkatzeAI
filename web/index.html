@@ -82,6 +82,14 @@
   </div>
 </dialog>
 
+<dialog id="galleryDialog">
+  <div class="dhead"><h2>Image gallery</h2><button data-close>×</button></div>
+  <div class="dbody">
+    <p class="explain">Every image you generated, with the settings that made it. Reproduce repeats it exactly (same seed); Vary keeps the prompt but rolls a new seed.</p>
+    <div id="galleryList" class="gallery"></div>
+  </div>
+</dialog>
+
 <dialog id="changesDialog">
   <div class="dhead"><h2>File changes</h2><button data-close>×</button></div>
   <div class="dbody">
@@ -337,6 +345,22 @@
       <datalist id="dlSamplers"></datalist><datalist id="dlSchedulers"></datalist><datalist id="dlModels"></datalist>
       <input id="imgNegative" placeholder="Default negative prompt (optional)" style="width:100%;margin-top:8px">
       <div class="row2" style="margin-top:8px"><button class="btn small" id="imgTest">Test connection</button><span id="imgStatus" class="explain" style="margin:0"></span></div>
+    </details>
+
+    <details class="section" id="secMemory">
+      <summary>Models &amp; memory (VRAM)</summary>
+      <p class="explain">On one GPU, the chat model and the image server share video memory. Control how long a model stays loaded, free it on demand, and optionally free it before generating images.</p>
+      <label class="mini" style="display:block;margin-top:4px">Keep model loaded
+        <select id="optKeepAlive" style="margin-left:6px">
+          <option value="0">Unload immediately after each reply</option>
+          <option value="5m">5 minutes</option>
+          <option value="30m">30 minutes</option>
+          <option value="-1">Keep loaded until I unload</option>
+        </select>
+      </label>
+      <label class="inline" style="margin-top:8px"><input type="checkbox" id="optFreeVram"> Free the chat model from VRAM before generating an image</label>
+      <div id="loadedModels" style="margin-top:10px"></div>
+      <div class="row2" style="margin-top:8px"><button class="btn small" id="loadedRefresh">Refresh</button><button class="btn small danger" id="loadedFreeAll">Free all VRAM</button></div>
     </details>
 
     <details class="section" id="secToolPerms">

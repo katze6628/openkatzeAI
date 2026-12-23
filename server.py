@@ -1146,7 +1146,7 @@ def tool_search_docs(_base, args):
 # --- Image generation: talk to a Stable-Diffusion server the user runs locally (never a cloud service) --------
 IMAGE_DEFAULTS = {"enabled": False, "manage": False, "endpoint": "http://127.0.0.1:7860", "api": "a1111",
                   "steps": 25, "width": 512, "height": 512, "negative": "", "sampler": "", "scheduler": "normal",
-                  "cfg_scale": 7.0, "model": ""}
+                  "cfg_scale": 7.0, "model": "", "free_vram": False}
 
 
 def image_config_path():
@@ -1311,7 +1311,7 @@ def _comfy_models(url):
 
 
 def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampler, scheduler, cfg_scale,
-                    init_raw=None, denoise=1.0):
+                    init_raw=None, denoise=1.0, seed=None):
     """Run a text-to-image (or image-to-image, when init_raw is given) workflow on ComfyUI; return base64 images."""
     ckpt = model or (_comfy_models(url)[:1] or [""])[0]
     if not ckpt:
@@ -1321,7 +1321,7 @@ def _comfy_generate(url, prompt, negative, width, height, steps, n, model, sampl
         "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
         "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 1]}},
         "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["4", 1]}},
-        "3": {"class_type": "KSampler", "inputs": {"seed": secrets.randbelow(2**53), "steps": steps, "cfg": cfg_scale,
+        "3": {"class_type": "KSampler", "inputs": {"seed": seed if seed is not None else secrets.randbelow(2**53), "steps": steps, "cfg": cfg_scale,
               "sampler_name": sampler or "euler", "scheduler": scheduler or "normal", "denoise": 1.0,
               "model": ["4", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0]}},
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
@@ -1405,9 +1405,20 @@ def image_generate(prompt, opts=None):
             init_raw = base64.b64decode(init)
         except (ValueError, TypeError):
             raise ToolError("The starting image could not be read.")
+    try:
+        want_seed = int(opts["seed"]) if str(opts.get("seed", "")).strip() not in ("", "-1") else -1
+    except (ValueError, TypeError):
+        want_seed = -1
+    base_seed = want_seed if want_seed >= 0 else secrets.randbelow(2**53)
+    if cfg.get("free_vram"):                                  # free the GPU of chat models before generating
+        try:
+            models_unload()
+        except Exception:
+            pass
+    seeds = []
     if api == "a1111":
         body = {"prompt": prompt, "negative_prompt": negative, "steps": steps, "cfg_scale": cfg_scale,
-                "width": width, "height": height, "n_iter": n, "batch_size": 1}
+                "width": width, "height": height, "n_iter": n, "batch_size": 1, "seed": base_seed}
         if sampler:
             body["sampler_name"] = sampler
         if scheduler:
@@ -1419,9 +1430,14 @@ def image_generate(prompt, opts=None):
         else:
             data = _image_post(url + "/sdapi/v1/txt2img", body)
         b64s = data.get("images") or []
+        try:
+            seeds = json.loads(data.get("info") or "{}").get("all_seeds") or []
+        except (ValueError, TypeError):
+            seeds = []
     elif api == "comfyui":
         b64s = _comfy_generate(url, prompt, negative, width, height, steps, n, cfg.get("model"), sampler,
-                               scheduler, cfg_scale, init_raw=init_raw, denoise=denoise)
+                               scheduler, cfg_scale, init_raw=init_raw, denoise=denoise, seed=base_seed)
+        seeds = [base_seed] * len(b64s)
     elif init_raw:
         raise ToolError("Image-to-image isn't supported for the OpenAI-compatible API. Use Forge/A1111 or ComfyUI.")
     else:                                                # OpenAI-compatible (LocalAI and similar), local only
@@ -1434,7 +1450,10 @@ def image_generate(prompt, opts=None):
         raise ToolError("The image server returned no image. Check that a model is loaded there.")
     out = []
     private_dir(_img_store())
-    for b64 in b64s[:n]:
+    meta0 = {"prompt": prompt, "negative": negative, "api": api, "model": cfg.get("model") or "", "steps": steps,
+             "cfg_scale": cfg_scale, "sampler": sampler, "scheduler": scheduler, "width": width, "height": height,
+             "img2img": bool(init_raw), "denoise": denoise if init_raw else None}
+    for i, b64 in enumerate(b64s[:n]):
         raw = b64.split(",", 1)[1] if "," in b64 else b64
         try:
             blob = base64.b64decode(raw)
@@ -1443,10 +1462,17 @@ def image_generate(prompt, opts=None):
         iid = secrets.token_hex(8)
         with open(os.path.join(_img_store(), iid + ".png"), "wb") as f:
             f.write(blob)
-        out.append({"id": iid, "width": width, "height": height})
+        seed = seeds[i] if i < len(seeds) else base_seed
+        meta = dict(meta0, id=iid, seed=seed, ts=time.time())
+        try:
+            with open(os.path.join(_img_store(), iid + ".json"), "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False)
+        except OSError:
+            pass
+        out.append({"id": iid, "width": width, "height": height, "seed": seed})
     if not out:
         raise ToolError("The image server's reply could not be decoded.")
-    return {"images": out, "prompt": prompt}
+    return {"images": out, "prompt": prompt, "seed": base_seed}
 
 
 def image_bytes(iid):
@@ -1457,6 +1483,62 @@ def image_bytes(iid):
             return f.read()
     except OSError:
         raise ToolError("That image is no longer available.")
+
+
+def image_gallery():
+    """Every stored image with the settings that made it, newest first — for reproducing or varying later."""
+    items = []
+    try:
+        names = os.listdir(_img_store())
+    except OSError:
+        return items
+    for n in names:
+        if not n.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(_img_store(), n), encoding="utf-8") as f:
+                m = json.load(f)
+        except (OSError, ValueError):
+            continue
+        iid = m.get("id") or n[:-5]
+        if os.path.exists(os.path.join(_img_store(), iid + ".png")):
+            items.append(m)
+    items.sort(key=lambda x: x.get("ts", 0), reverse=True)
+    return items[:200]
+
+
+def image_delete(iid):
+    if not re.fullmatch(r"[0-9a-f]{16}", iid or ""):
+        raise ToolError("Bad image id.")
+    for ext in (".png", ".json"):
+        try:
+            os.remove(os.path.join(_img_store(), iid + ext))
+        except OSError:
+            pass
+    return True
+
+
+def models_loaded():
+    """Models Ollama is currently holding in memory, with how much VRAM/RAM each takes."""
+    try:
+        data = _ollama("/api/ps", timeout=5)
+    except (urllib.error.URLError, OSError, ValueError):
+        return []
+    return [{"name": m.get("name") or m.get("model"), "size_vram": m.get("size_vram") or 0,
+             "size": m.get("size") or 0} for m in (data.get("models") or []) if m.get("name") or m.get("model")]
+
+
+def models_unload(name=None):
+    """Unload one model (or every loaded model) from memory to free VRAM, via Ollama keep_alive 0."""
+    names = [name] if name else [m["name"] for m in models_loaded() if m.get("name")]
+    done = []
+    for nm in names:
+        try:
+            _ollama("/api/generate", {"model": nm, "keep_alive": 0}, timeout=20)
+            done.append(nm)
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+    return done
 
 
 def tool_generate_image(_base, args):
@@ -4242,6 +4324,10 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/app/image":
             return self._json(200, dict(image_config_load(), managed_installed=LocalImage.installed(),
                                         managed_running=LocalImage.reachable()))
+        if url.path == "/app/image/gallery":
+            return self._json(200, {"images": image_gallery()})
+        if url.path == "/app/models/loaded":
+            return self._json(200, {"models": models_loaded()})
         if url.path == "/app/image/view":
             iid = urllib.parse.parse_qs(url.query).get("id", [""])[0]
             blob = image_bytes(iid)
@@ -4403,7 +4489,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(200, image_options())
             if action == "generate":
                 return self._json(200, image_generate(req.get("prompt") or "", req))
+            if action == "delete":
+                return self._json(200, {"ok": image_delete(req.get("id") or "")})
             raise ToolError("Unknown image action.")
+        if self.path == "/app/models/unload":
+            try:
+                req = json.loads(self._body() or b"{}")
+            except ValueError:
+                req = {}
+            return self._json(200, {"unloaded": models_unload((req or {}).get("model"))})
         if self.path == "/app/docs":
             try:
                 req = json.loads(self._body() or b"{}")

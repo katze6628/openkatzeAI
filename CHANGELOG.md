@@ -3,6 +3,23 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.36.0 – 23 December 2026
+
+**Image gallery, VRAM control, and conversation branches.**
+
+- **Image gallery** (command palette → "Image gallery"): every image you made,
+  with its prompt, seed and settings. **Reproduce** repeats one exactly (same
+  seed); **Vary** keeps the prompt and rolls a new seed; **Use as start** drops it
+  into image-to-image; **Delete** removes it. Seeds are captured from the server
+  (Forge/A1111) or set by us (ComfyUI), so results are repeatable.
+- **Models & memory (VRAM)** in Settings: choose how long Ollama keeps a model
+  loaded (unload at once, 5 min, 30 min, or until you say so), see what's loaded
+  now with per-model **Unload** and **Free all VRAM**, and optionally **free the
+  chat model before generating an image** — handy when one GPU is shared.
+- **Branch a conversation**: every answer has a **⑂ Branch** button that starts a
+  new chat copied up to that point, so you can try a different direction without
+  losing the original.
+
 ## 1.35.0 – 23 December 2026
 
 **Pick from the server's lists, and image-to-image.**

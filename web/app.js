@@ -27,7 +27,8 @@ function signedOut(){
     '<p>This protects your conversations and files from other users of this computer.</p></main>';
 }
 const DEFAULT_MODEL = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M";
-const KEEP_ALIVE = "30m";
+let KEEP_ALIVE = "30m";   // how long Ollama keeps a model in memory; set from settings.keepAlive
+function syncKeepAlive(){ KEEP_ALIVE = settings.keepAlive || "30m"; }
 // Steps per turn. 0 = no limit: autonomous and fully-free keep working until the task is done
 // (a repeated-action guard and the Stop button keep that safe). Ask-first keeps a small cap.
 const MAX_STEPS = {ask: 30, auto: 0, free: 0};
@@ -58,7 +59,7 @@ function load(key, fallback){ try{ const v = localStorage.getItem(key); return v
 function store(key, value){ try{ localStorage.setItem(key, JSON.stringify(value)); return true; }catch{ return false; } }
 
 const settings = Object.assign(
-  {mode: "ask", lang: "auto", ctx: 0, internet: true, offline: false, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}, theme: "system", accent: "default", toolPolicy: {}, projects: [], project: ""},
+  {mode: "ask", lang: "auto", ctx: 0, internet: true, offline: false, commandNetwork: false, model: "", folder: "", instructions: "", searxng: "", think: {}, theme: "system", accent: "default", toolPolicy: {}, projects: [], project: "", keepAlive: "30m"},
   load("okai.settings", null) || {});
 const ACCENTS = {
   default: null,
@@ -116,6 +117,7 @@ async function loadSettingsFromDisk(){
     if(!saved) saveSettings();                      // first time: this browser's settings become the disk copy
     else store("okai.settings", settings);
   }catch{ settingsLoaded = true; }
+  syncKeepAlive();
 }
 store("okai.settings", settings);
 
@@ -798,6 +800,17 @@ function newChat(focus = true){
   $("#sidebar").classList.remove("open");
   if(focus) $("#input").focus();
 }
+function branchFrom(i){
+  if(busy){ toast("Wait for the current reply to finish."); return; }
+  cancelEdit();
+  const msgs = current.messages.slice(0, i + 1).map(m => ({...m}));
+  const base = (current.title || "Chat").replace(/ \(branch( \d+)?\)$/, "");
+  current = {id: newId(), title: base + " (branch)", messages: msgs, folder: current.folder || "",
+             model: current.model || settings.model, updated: Date.now(), parent: current.id};
+  save(); updateIndex(current); drawAll();
+  $("#sidebar").classList.remove("open");
+  toast("Branched into a new chat — your original is untouched.", 5000);
+}
 async function loadIndex(){
   try{ chatIndex = (await (await api("/app/conversations")).json()).conversations || []; }
   catch(e){ chatIndex = []; toast("Could not load conversations: " + e.message); }
@@ -1076,7 +1089,7 @@ function fillMessage(d, m, i){
       if(st.tps) lastTps = st.tps;
       const meta = [shortName(m.model), st.tps ? st.tps + " tokens/s" : "", st.first ? "first word after " + st.first + " s" : "",
         st.secs ? st.secs + " s" : ""].filter(Boolean).join(" · ");
-      html += `<div class="actions"><button data-a="copy">Copy</button><button data-a="md" title="Download this answer as a Markdown file">↓ .md</button><span class="meta">${esc(meta)}</span></div>`;
+      html += `<div class="actions"><button data-a="copy">Copy</button><button data-a="md" title="Download this answer as a Markdown file">↓ .md</button>${busy ? "" : `<button data-a="branch" title="Start a new chat that is a copy up to this point, to try a different direction">⑂ Branch</button>`}<span class="meta">${esc(meta)}</span></div>`;
     }
     if(m._error) html += `<div class="error">${esc(m._error)}</div>`;
     d.innerHTML = html;
@@ -1089,6 +1102,7 @@ function fillMessage(d, m, i){
     }
     const c = d.querySelector('[data-a="copy"]'); if(c) c.onclick = () => copy(m.content, c);
     const mdb = d.querySelector('[data-a="md"]'); if(mdb) mdb.onclick = () => saveText((current.title || "answer").replace(/[^\w.-]+/g, "-").slice(0, 60) + ".md", m.content || "");
+    const br = d.querySelector('[data-a="branch"]'); if(br) br.onclick = () => branchFrom(i);
   }
   d.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy(b.closest(".code").querySelector("code").textContent, b));
   d.querySelectorAll("[data-run]").forEach(b => b.onclick = () => runCode(b));
@@ -2025,6 +2039,7 @@ function paletteCommands(){
     {label: "Projects", run: () => openSettings("secProjects")},
     {label: "File changes (review & undo)", run: () => openChanges()},
     {label: "Generate image", run: () => openGenerate()},
+    {label: "Image gallery", run: () => openGallery()},
     {label: "Documentation (knowledge base)", run: () => openSettings("secDocs")},
     {label: "Tool permissions", run: () => openSettings("secToolPerms")},
     {label: "Activity in this chat", run: () => openActivity()},
@@ -2231,7 +2246,8 @@ async function openSettings(section){
   if(typeof section === "string" && section) $("#" + section).open = true;
   drawProjects(); drawToolPolicy(); drawAppearance();
   loadDocs().then(drawDocs);
-  loadImageCfg().then(() => { drawImage(); loadImageOptions(); });
+  loadImageCfg().then(() => { drawImage(); loadImageOptions(); drawMemory(); });
+  drawMemory(); drawLoaded();
   $("#optLang").value = settings.lang;
   $("#optCtx").value = String(settings.ctx);
   if(settings.model) await getInfo(settings.model);
@@ -2523,7 +2539,8 @@ async function saveImageCfg(){
     steps: +$("#imgSteps").value || 25, cfg_scale: +$("#imgCfg").value || 7,
     width: +$("#imgW").value || 512, height: +$("#imgH").value || 512,
     sampler: $("#imgSampler").value.trim(), scheduler: $("#imgScheduler").value.trim(),
-    negative: $("#imgNegative").value.trim(), model: $("#imgModel").value.trim()};
+    negative: $("#imgNegative").value.trim(), model: $("#imgModel").value.trim(),
+    free_vram: $("#optFreeVram") ? $("#optFreeVram").checked : !!imageCfg.free_vram};
   try{ imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: patch})})).json(); drawImage(); }
   catch(e){ toast(e.message); }
 }
@@ -2552,6 +2569,35 @@ async function loadImageOptions(){
 }
 drawImage();
 
+/* Models & memory: how long models stay in VRAM, what's loaded now, and freeing it. */
+function drawMemory(){
+  if(!$("#optKeepAlive")) return;
+  $("#optKeepAlive").value = settings.keepAlive || "30m";
+  $("#optFreeVram").checked = !!imageCfg.free_vram;
+}
+async function drawLoaded(){
+  const el = $("#loadedModels"); if(!el) return;
+  el.innerHTML = `<span class="explain">Loading…</span>`;
+  try{
+    const list = (await (await api("/app/models/loaded")).json()).models || [];
+    el.innerHTML = list.length ? list.map(m =>
+      `<div class="bk"><span><b>${esc(m.name)}</b><br><span class="explain" style="margin:0">${m.size_vram ? (m.size_vram / 1e9).toFixed(1) + " GB in VRAM" : ((m.size / 1e9).toFixed(1) + " GB")}</span></span>`
+      + `<button class="btn small" data-unload="${esc(m.name)}">Unload</button></div>`).join("")
+      : `<span class="explain">No models are loaded in memory right now.</span>`;
+    el.querySelectorAll("[data-unload]").forEach(b => b.onclick = async () => {
+      await api("/app/models/unload", {method: "POST", body: JSON.stringify({model: b.dataset.unload})}).catch(() => {});
+      drawLoaded();
+    });
+  }catch(e){ el.innerHTML = `<span class="explain">Could not read loaded models.</span>`; }
+}
+if($("#optKeepAlive")){
+  $("#optKeepAlive").onchange = () => { settings.keepAlive = $("#optKeepAlive").value; saveSettings(); syncKeepAlive(); };
+  $("#optFreeVram").onchange = () => { imageCfg.free_vram = $("#optFreeVram").checked; saveImageCfg(); };
+  $("#loadedRefresh").onclick = drawLoaded;
+  $("#loadedFreeAll").onclick = async () => { await api("/app/models/unload", {method: "POST", body: JSON.stringify({})}).catch(() => {}); toast("Unloaded all models from memory."); drawLoaded(); };
+}
+drawMemory();
+
 let genInitData = "";
 async function openGenerate(prefill){
   if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
@@ -2568,6 +2614,57 @@ $("#genInit") && ($("#genInit").onchange = async () => {
   $("#genStrengthWrap").hidden = false;
 });
 $("#genDenoise") && ($("#genDenoise").oninput = () => { $("#genDenoiseVal").textContent = (+$("#genDenoise").value).toFixed(2); });
+
+async function openGallery(){
+  if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
+  await drawGallery();
+  $("#galleryDialog").showModal();
+}
+async function drawGallery(){
+  const el = $("#galleryList");
+  el.innerHTML = `<span class="explain">Loading…</span>`;
+  let list = [];
+  try{ list = (await (await api("/app/image/gallery")).json()).images || []; }
+  catch(e){ el.innerHTML = `<span class="explain">${esc(e.message)}</span>`; return; }
+  if(!list.length){ el.innerHTML = `<div class="empty">No images yet. Generate one and it shows up here.</div>`; return; }
+  el.innerHTML = list.map(m =>
+    `<div class="gcard"><img data-imgid="${esc(m.id)}" alt="generated image">`
+    + `<div class="gmeta"><div class="gp" title="${esc(m.prompt || "")}">${esc((m.prompt || "").slice(0, 80))}</div>`
+    + `<div class="explain" style="margin:0">${m.width}×${m.height} · seed ${esc(String(m.seed))}${m.img2img ? " · img2img" : ""}</div>`
+    + `<div class="row2" style="margin-top:4px;flex-wrap:wrap;gap:4px">`
+    + `<button class="btn small" data-repro="${esc(m.id)}">Reproduce</button>`
+    + `<button class="btn small" data-vary="${esc(m.id)}">Vary</button>`
+    + `<button class="btn small" data-useinit="${esc(m.id)}">Use as start</button>`
+    + `<button class="btn small danger" data-del="${esc(m.id)}">Delete</button></div></div></div>`).join("");
+  const byId2 = id => list.find(x => x.id === id);
+  loadImages(el);
+  el.querySelectorAll("img[data-imgid]").forEach(im => im.onclick = () => { if(im.src){ $("#imageDialog img").src = im.src; $("#imageDialog").showModal(); } });
+  const gen = async (m, seed) => {
+    const body = {action: "generate", prompt: m.prompt, negative: m.negative, steps: m.steps, cfg_scale: m.cfg_scale,
+      width: m.width, height: m.height, sampler: m.sampler, scheduler: m.scheduler, seed};
+    toast(seed >= 0 ? "Reproducing…" : "Generating a variation…");
+    try{ await (await api("/app/image", {method: "POST", body: JSON.stringify(body)})).json(); await drawGallery(); }
+    catch(e){ toast(e.message); }
+  };
+  el.querySelectorAll("[data-repro]").forEach(b => b.onclick = () => { const m = byId2(b.dataset.repro); if(m) gen(m, m.seed); });
+  el.querySelectorAll("[data-vary]").forEach(b => b.onclick = () => { const m = byId2(b.dataset.vary); if(m) gen(m, -1); });
+  el.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    await api("/app/image", {method: "POST", body: JSON.stringify({action: "delete", id: b.dataset.del})}).catch(() => {});
+    drawGallery();
+  });
+  el.querySelectorAll("[data-useinit]").forEach(b => b.onclick = async () => {
+    try{
+      const blob = await (await api("/app/image/view?id=" + encodeURIComponent(b.dataset.useinit))).blob();
+      const data = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+      const m = byId2(b.dataset.useinit);
+      $("#galleryDialog").close();
+      await openGenerate(m ? m.prompt : "");
+      genInitData = data;                                // set after openGenerate, which clears it
+      $("#genStrengthWrap").hidden = false;
+      toast("Loaded as starting image — adjust the prompt and strength, then Generate.", 5000);
+    }catch(e){ toast(e.message); }
+  });
+}
 $("#genRun") && ($("#genRun").onclick = async () => {
   const prompt = $("#genPrompt").value.trim(); if(!prompt){ toast("Describe the image first."); return; }
   const res = $("#genResult"); res.innerHTML = `<p class="explain">Generating… this can take a while on CPU.</p>`;
