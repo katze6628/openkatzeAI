@@ -2643,6 +2643,12 @@ function drawImage(){
   $("#imgScheduler").value = imageCfg.scheduler || "";
   $("#imgNegative").value = imageCfg.negative || "";
   $("#imgModel").value = imageCfg.model || "";
+  if($("#vidEngine")){
+    $("#vidEngine").value = imageCfg.video_engine || "svd";
+    $("#vidSegments").value = imageCfg.video_segments || 1;
+    $("#vidInterp").checked = !!imageCfg.video_interpolate;
+    $("#vidTargetFps").value = imageCfg.video_target_fps || 24;
+  }
   $("#imgEndpointRow").style.display = imageCfg.manage ? "none" : "";
   drawStyles();
   const st = $("#imgManageStatus");
@@ -2659,7 +2665,11 @@ async function saveImageCfg(){
     width: +$("#imgW").value || 512, height: +$("#imgH").value || 512,
     sampler: $("#imgSampler").value.trim(), scheduler: $("#imgScheduler").value.trim(),
     negative: $("#imgNegative").value.trim(), model: $("#imgModel").value.trim(),
-    free_vram: $("#optFreeVram") ? $("#optFreeVram").checked : !!imageCfg.free_vram};
+    free_vram: $("#optFreeVram") ? $("#optFreeVram").checked : !!imageCfg.free_vram,
+    video_engine: $("#vidEngine") ? $("#vidEngine").value : (imageCfg.video_engine || "svd"),
+    video_segments: $("#vidSegments") ? (+$("#vidSegments").value || 1) : (imageCfg.video_segments || 1),
+    video_interpolate: $("#vidInterp") ? $("#vidInterp").checked : !!imageCfg.video_interpolate,
+    video_target_fps: $("#vidTargetFps") ? (+$("#vidTargetFps").value || 24) : (imageCfg.video_target_fps || 24)};
   try{ imageCfg = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "config", config: patch})})).json(); drawImage(); }
   catch(e){ toast(e.message); }
 }
@@ -2684,7 +2694,8 @@ if($("#styleAdd")) $("#styleAdd").onclick = async () => {
 };
 if($("#imgEnabled")){
   ["#imgEnabled", "#imgManage", "#imgApi"].forEach(s2 => $(s2).onchange = saveImageCfg);
-  ["#imgEndpoint", "#imgSteps", "#imgCfg", "#imgW", "#imgH", "#imgSampler", "#imgScheduler", "#imgNegative", "#imgModel"].forEach(s2 => $(s2).onchange = saveImageCfg);
+  ["#imgEndpoint", "#imgSteps", "#imgCfg", "#imgW", "#imgH", "#imgSampler", "#imgScheduler", "#imgNegative", "#imgModel",
+    "#vidEngine", "#vidSegments", "#vidInterp", "#vidTargetFps"].forEach(s2 => $(s2) && ($(s2).onchange = saveImageCfg));
   $("#imgTest").onclick = async () => {
     $("#imgStatus").textContent = "Testing…"; await saveImageCfg();
     try{
@@ -2930,15 +2941,21 @@ async function openCompare(aId, bId, aLabel, bLabel){
 }
 async function openTextVideo(){
   if(!imageCfg.enabled){ toast("Turn on image generation in Settings first."); openSettings("secImage"); return; }
-  const q = (prompt("Describe the video. A still image is generated first, then animated into a short clip.", "") || "").trim();
+  const q = (prompt("Describe the video.", "") || "").trim();
   if(!q) return;
   try{
-    toast("Making the first frame…", 4000);
-    const g = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "generate", prompt: q, width: 1024, height: 576})})).json();
-    if(g.error) throw new Error(g.error);
-    toast("Animating — this can take a while on the GPU…", 6000);
-    const v = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "video", image_id: g.images[0].id, prompt: q})})).json();
-    if(v.error) throw new Error(v.error);
+    if(imageCfg.video_engine === "animatediff"){
+      toast("Generating video with AnimateDiff — this can take a while on the GPU…", 6000);
+      const v = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "video", engine: "animatediff", prompt: q})})).json();
+      if(v.error) throw new Error(v.error);
+    } else {
+      toast("Making the first frame…", 4000);
+      const g = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "generate", prompt: q, width: 1024, height: 576})})).json();
+      if(g.error) throw new Error(g.error);
+      toast("Animating — this can take a while on the GPU…", 6000);
+      const v = await (await api("/app/image", {method: "POST", body: JSON.stringify({action: "video", image_id: g.images[0].id, prompt: q})})).json();
+      if(v.error) throw new Error(v.error);
+    }
     openGallery();
   }catch(e){ toast("Video failed: " + e.message); }
 }

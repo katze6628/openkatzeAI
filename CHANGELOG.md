@@ -3,6 +3,22 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.45.0 – 23 December 2026
+
+**Longer clips, smoother motion, AnimateDiff — and an AMD install fix.**
+
+- **Longer videos**: SVD runs can be chained (Segments 1–8) — each clip continues
+  from the last frame of the one before — into one longer mp4.
+- **Smoother motion**: an optional interpolation step (ffmpeg) raises the frame
+  rate to a target fps for fluid playback.
+- **AnimateDiff text→video**: a second video engine (pick it in Settings) that
+  makes a clip straight from a text prompt, no starting image. Needs the ComfyUI
+  AnimateDiff-Evolved node and a motion module.
+- **Fix**: `install-image.sh` now builds ComfyUI's Python environment with a
+  PyTorch-compatible interpreter (3.10–3.12) instead of whatever `python3` is,
+  so the AMD/ROCm wheels install instead of failing with "No matching
+  distribution found for torch" on Python 3.13.
+
 ## 1.44.0 – 23 December 2026
 
 **Video generation (local).**

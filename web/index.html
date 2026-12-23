@@ -379,6 +379,12 @@
         <label class="mini">Model <input id="imgModel" list="dlModels" placeholder="(optional)" style="width:150px"></label>
       </div>
       <datalist id="dlSamplers"></datalist><datalist id="dlSchedulers"></datalist><datalist id="dlModels"></datalist>
+      <div class="row2" style="margin-top:8px;flex-wrap:wrap;align-items:center">
+        <label class="mini">Video <select id="vidEngine"><option value="svd">SVD (image→video)</option><option value="animatediff">AnimateDiff (text→video)</option></select></label>
+        <label class="mini">Segments <input id="vidSegments" type="number" min="1" max="8" style="width:56px" title="SVD only: chain this many clips into a longer video"></label>
+        <label class="mini"><input type="checkbox" id="vidInterp"> Smooth (interpolate)</label>
+        <label class="mini">to <input id="vidTargetFps" type="number" min="1" max="60" style="width:56px"> fps</label>
+      </div>
       <input id="imgNegative" placeholder="Default negative prompt (optional)" style="width:100%;margin-top:8px">
       <div style="margin-top:10px"><span class="explain" style="margin:0">Style presets (click them in the Generate window to add to a prompt):</span>
         <div id="styleList" style="margin-top:6px"></div>

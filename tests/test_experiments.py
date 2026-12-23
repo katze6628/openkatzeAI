@@ -1251,6 +1251,43 @@ class ImageGen(Base):
         self.assertEqual(cap["graph"]["12"]["class_type"], "SVD_img2vid_Conditioning")
         self.assertEqual(cap["graph"]["12"]["inputs"]["video_frames"], 3)
 
+    def test_video_segments_and_interpolation(self):
+        import shutil as _sh
+        if not _sh.which("ffmpeg"):
+            self.skipTest("ffmpeg not installed")
+        from PIL import Image
+        buf = io.BytesIO(); Image.new("RGB", (64, 64), "white").save(buf, "PNG")
+        cap = {}
+        port = self._serve_comfy(cap, base64.b64encode(buf.getvalue()).decode())
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui", "video_model": "svd_xt.safetensors"})
+        src = s.image_generate("a tree")["images"][0]["id"]
+        res = s.video_generate({"image_id": src, "frames": 3, "fps": 6, "segments": 3, "interpolate": True, "target_fps": 24})
+        blob, ctype = s.image_file(res["images"][0]["id"])
+        self.assertEqual(ctype, "video/mp4")
+        meta = s._img_meta(res["images"][0]["id"])
+        self.assertEqual(meta["segments"], 3)
+
+    def test_video_animatediff_graph(self):
+        import shutil as _sh
+        if not _sh.which("ffmpeg"):
+            self.skipTest("ffmpeg not installed")
+        from PIL import Image
+        buf = io.BytesIO(); Image.new("RGB", (64, 64), "white").save(buf, "PNG")
+        cap = {}
+        port = self._serve_comfy(cap, base64.b64encode(buf.getvalue()).decode())
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui", "video_engine": "animatediff"})
+        res = s.video_generate({"engine": "animatediff", "prompt": "a flag waving", "frames": 4})
+        self.assertTrue(res["images"][0]["video"])
+        self.assertEqual(cap["graph"]["20"]["class_type"], "ADE_AnimateDiffLoaderGen1")
+        self.assertEqual(cap["graph"]["5"]["inputs"]["batch_size"], 4)
+
+    def test_animatediff_needs_prompt(self):
+        cap = {}
+        port = self._serve_comfy(cap)
+        s.image_config_save({"enabled": True, "endpoint": f"http://127.0.0.1:{port}", "api": "comfyui", "video_engine": "animatediff"})
+        with self.assertRaises(s.ToolError):
+            s.video_generate({"engine": "animatediff", "prompt": ""})
+
     def test_video_rejected_without_comfyui(self):
         cap = {}
         port = self._serve(cap)

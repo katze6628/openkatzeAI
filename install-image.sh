@@ -156,15 +156,33 @@ if [ "$KIND" = "webui" ]; then
   if bash "$DATA/webui.sh" --skip-torch-cuda-test --exit >>"$LOG" 2>&1; then echo "      Done."
   else echo "      First-time setup did not finish cleanly. Last lines of $LOG:"; tail -n 20 "$LOG" || true; fi
 else
-  python3 -m venv "$DATA/venv"
+  # PyTorch (especially the AMD/ROCm wheels) only ships for Python 3.10-3.12, so build the venv with one of those.
+  PYBIN=""
+  for p in python3.12 python3.11 python3.10 python3; do
+    command -v "$p" >/dev/null 2>&1 || continue
+    ver="$("$p" -c 'import sys;print(sys.version_info[0]*100+sys.version_info[1])' 2>/dev/null || echo 0)"
+    if [ "$ver" -ge 310 ] && [ "$ver" -le 312 ]; then PYBIN="$p"; break; fi
+  done
+  if [ -z "$PYBIN" ]; then
+    echo "      PyTorch needs Python 3.10-3.12, but none was found (your python3 is $(python3 -V 2>&1))."
+    if command -v apt-get >/dev/null 2>&1; then
+      echo "      Install one and re-run, e.g.:  sudo apt-get install -y python3.12 python3.12-venv"
+    else
+      echo "      Install Python 3.12 (with venv) and re-run."
+    fi
+    exit 1
+  fi
+  echo "      Building the Python environment with $PYBIN ($("$PYBIN" -V 2>&1))..."
+  rm -rf "$DATA/venv"
+  "$PYBIN" -m venv "$DATA/venv"
   "$DATA/venv/bin/python" -m pip install -q --upgrade pip >>"$LOG" 2>&1 || true
-  echo "      Installing PyTorch ($GPU)..."
-  if "$DATA/venv/bin/pip" install -q torch torchvision --index-url "$TORCH_IDX" >>"$LOG" 2>&1 \
+  echo "      Installing PyTorch ($GPU) — several GB..."
+  if "$DATA/venv/bin/pip" install torch torchvision --index-url "$TORCH_IDX" >>"$LOG" 2>&1 \
      && "$DATA/venv/bin/pip" install -q -r "$DATA/requirements.txt" >>"$LOG" 2>&1; then
     echo "      Done."
   else
     echo "      Setup did not finish cleanly. Last lines of $LOG:"; tail -n 20 "$LOG" || true
-    echo "      You can retry by hand:  cd \"$DATA\" && venv/bin/pip install -r requirements.txt"
+    echo "      Retry by hand:  cd \"$DATA\" && venv/bin/pip install torch torchvision --index-url $TORCH_IDX"
   fi
 fi
 

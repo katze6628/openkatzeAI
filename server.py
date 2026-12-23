@@ -1268,6 +1268,8 @@ IMAGE_DEFAULTS = {"enabled": False, "manage": False, "endpoint": "http://127.0.0
                   "steps": 25, "width": 512, "height": 512, "negative": "", "sampler": "", "scheduler": "normal",
                   "cfg_scale": 7.0, "model": "", "free_vram": False,
                   "video_model": "", "video_frames": 14, "video_fps": 8, "video_motion": 127,
+                  "video_engine": "svd", "video_segments": 1, "video_interpolate": False, "video_target_fps": 24,
+                  "video_motion_module": "mm_sd_v15_v2.ckpt",
                   "styles": [{"name": "Photo", "text": "photorealistic, 50mm, soft natural light, highly detailed"},
                              {"name": "Anime", "text": "anime style, clean lineart, vibrant colors, cel shading"},
                              {"name": "Oil painting", "text": "oil painting, visible brush strokes, rich texture"},
@@ -1777,8 +1779,8 @@ def image_outpaint(iid, prompt="", pad=128, denoise=1.0):
     return {"images": [{"id": nid}]}
 
 
-def _frames_to_mp4(frames_b64, fps):
-    """Assemble PNG frames (base64) into an H.264 mp4 with ffmpeg; returns the mp4 bytes."""
+def _frames_to_mp4(frames_b64, fps, interpolate=False, target_fps=24):
+    """Assemble PNG frames (base64) into an H.264 mp4 with ffmpeg; optional motion interpolation for smoothness."""
     if not shutil.which("ffmpeg"):
         raise ToolError("ffmpeg isn't installed, so the frames can't be turned into a video. Install ffmpeg.")
     d = tempfile.mkdtemp()
@@ -1787,10 +1789,13 @@ def _frames_to_mp4(frames_b64, fps):
             raw = b.split(",", 1)[1] if "," in b else b
             with open(os.path.join(d, f"f{i:05d}.png"), "wb") as f:
                 f.write(base64.b64decode(raw))
+        vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        if interpolate:
+            vf += f",minterpolate=fps={max(1, int(target_fps))}:mi_mode=mci:mc_mode=aobmc:vsbmc=1"
         out = os.path.join(d, "out.mp4")
         r = subprocess.run(["ffmpeg", "-y", "-framerate", str(max(1, int(fps))), "-i", os.path.join(d, "f%05d.png"),
-                            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                            "-movflags", "+faststart", out], capture_output=True, timeout=300)
+                            "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                            "-movflags", "+faststart", out], capture_output=True, timeout=600)
         if not os.path.exists(out) or os.path.getsize(out) == 0:
             raise ToolError("ffmpeg could not build the video: " + r.stderr.decode("utf-8", "replace")[-300:])
         with open(out, "rb") as f:
@@ -1813,40 +1818,8 @@ def _vid_save(mp4, meta):
     return iid
 
 
-def video_generate(opts=None):
-    """Animate a still image into a short video with Stable Video Diffusion on local ComfyUI (core nodes only)."""
-    opts = opts or {}
-    cfg = image_config_load()
-    if not cfg.get("enabled"):
-        raise ToolError("Image generation is switched off.")
-    url, api = _image_target(cfg)
-    if api != "comfyui":
-        raise ToolError("Video generation needs ComfyUI. Switch the image API to ComfyUI (it uses Stable Video "
-                        "Diffusion, which runs on ComfyUI's built-in nodes).")
-    svd = cfg.get("video_model") or next((m for m in _comfy_models(url) if "svd" in m.lower()), "")
-    if not svd:
-        raise ToolError("No video model found. Put a Stable Video Diffusion checkpoint (e.g. svd_xt.safetensors) in "
-                        "ComfyUI's models/checkpoints, or run  bash install-image.sh --video  — then set it in "
-                        "Settings → Image generation.")
-    # Starting image: a gallery image id, or raw base64.
-    if opts.get("image_id"):
-        src = image_bytes(opts["image_id"])
-    elif opts.get("init_image"):
-        b = opts["init_image"]
-        src = base64.b64decode(b.split(",", 1)[1] if "," in b else b)
-    else:
-        raise ToolError("Give a starting image to animate.")
-    frames = max(2, min(int(opts.get("frames") or cfg.get("video_frames") or 14), 60))
-    fps = max(1, min(int(opts.get("fps") or cfg.get("video_fps") or 8), 30))
-    motion = max(1, min(int(opts.get("motion") or cfg.get("video_motion") or 127), 255))
-    width = max(256, min(int(opts.get("width") or 1024), 2048))
-    height = max(256, min(int(opts.get("height") or 576), 2048))
-    if cfg.get("free_vram"):
-        try:
-            models_unload()
-        except Exception:
-            pass
-    name = _comfy_upload(url, src)
+def _svd_frames(url, svd, init_raw, width, height, frames, motion, fps):
+    name = _comfy_upload(url, init_raw)
     graph = {
         "15": {"class_type": "ImageOnlyCheckpointLoader", "inputs": {"ckpt_name": svd}},
         "10": {"class_type": "LoadImage", "inputs": {"image": name}},
@@ -1860,10 +1833,87 @@ def video_generate(opts=None):
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["15", 2]}},
         "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "okai_vid", "images": ["8", 0]}},
     }
-    mp4 = _frames_to_mp4(_comfy_run(url, graph), fps)
-    nid = _vid_save(mp4, {"prompt": (opts.get("prompt") or (_img_meta(opts.get("image_id", "")) or {}).get("prompt") or ""),
-                          "op": "video", "parent": opts.get("image_id"), "width": width, "height": height,
-                          "frames": frames, "fps": fps})
+    return _comfy_run(url, graph)
+
+
+def video_animatediff(url, cfg, prompt, width, height, frames, fps, interpolate, target_fps):
+    """Text-to-video with AnimateDiff (needs the ComfyUI-AnimateDiff-Evolved custom node + a motion module)."""
+    ckpt = _comfy_ckpt(url, cfg.get("model"))
+    mm = cfg.get("video_motion_module") or "mm_sd_v15_v2.ckpt"
+    graph = {
+        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
+        "20": {"class_type": "ADE_AnimateDiffLoaderGen1", "inputs": {"model": ["4", 0], "model_name": mm,
+               "beta_schedule": "sqrt_linear (AnimateDiff)"}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["4", 1]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": cfg.get("negative") or "", "clip": ["4", 1]}},
+        "5": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": frames}},
+        "3": {"class_type": "KSampler", "inputs": {"seed": secrets.randbelow(2**53),
+              "steps": int(cfg.get("steps") or 25), "cfg": float(cfg.get("cfg_scale") or 7.0),
+              "sampler_name": cfg.get("sampler") or "euler", "scheduler": cfg.get("scheduler") or "normal",
+              "denoise": 1.0, "model": ["20", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0]}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "okai_vid", "images": ["8", 0]}},
+    }
+    return _frames_to_mp4(_comfy_run(url, graph), fps, interpolate, target_fps)
+
+
+def video_generate(opts=None):
+    """Make a short video on local ComfyUI: Stable Video Diffusion (image→video, chainable) or AnimateDiff (text→video)."""
+    opts = opts or {}
+    cfg = image_config_load()
+    if not cfg.get("enabled"):
+        raise ToolError("Image generation is switched off.")
+    url, api = _image_target(cfg)
+    if api != "comfyui":
+        raise ToolError("Video generation needs ComfyUI. Switch the image API to ComfyUI (it uses ComfyUI's "
+                        "built-in video nodes).")
+    engine = str(opts.get("engine") or cfg.get("video_engine") or "svd")
+    frames = max(2, min(int(opts.get("frames") or cfg.get("video_frames") or 14), 60))
+    fps = max(1, min(int(opts.get("fps") or cfg.get("video_fps") or 8), 30))
+    width = max(256, min(int(opts.get("width") or (512 if engine == "animatediff" else 1024)), 2048))
+    height = max(256, min(int(opts.get("height") or 512), 2048))
+    interpolate = bool(opts.get("interpolate") if opts.get("interpolate") is not None else cfg.get("video_interpolate"))
+    target_fps = max(1, min(int(opts.get("target_fps") or cfg.get("video_target_fps") or 24), 60))
+    if cfg.get("free_vram"):
+        try:
+            models_unload()
+        except Exception:
+            pass
+    meta = {"op": "video", "width": width, "height": height, "frames": frames,
+            "fps": target_fps if interpolate else fps, "engine": engine,
+            "prompt": opts.get("prompt") or (_img_meta(opts.get("image_id", "")) or {}).get("prompt") or ""}
+    if engine == "animatediff":
+        if not (opts.get("prompt") or "").strip():
+            raise ToolError("AnimateDiff makes a video from a text prompt — give a prompt.")
+        mp4 = video_animatediff(url, cfg, opts["prompt"].strip(), width, height, frames, fps, interpolate, target_fps)
+        nid = _vid_save(mp4, meta)
+        return {"images": [{"id": nid, "video": True}]}
+    # Stable Video Diffusion (image→video), optionally chained into a longer clip.
+    svd = cfg.get("video_model") or next((m for m in _comfy_models(url) if "svd" in m.lower()), "")
+    if not svd:
+        raise ToolError("No video model found. Put a Stable Video Diffusion checkpoint (e.g. svd_xt.safetensors) in "
+                        "ComfyUI's models/checkpoints, or run  bash install-image.sh --engine comfyui --video.")
+    if opts.get("image_id"):
+        init_raw = image_bytes(opts["image_id"])
+    elif opts.get("init_image"):
+        b = opts["init_image"]
+        init_raw = base64.b64decode(b.split(",", 1)[1] if "," in b else b)
+    else:
+        raise ToolError("Give a starting image to animate.")
+    motion = max(1, min(int(opts.get("motion") or cfg.get("video_motion") or 127), 255))
+    segments = max(1, min(int(opts.get("segments") or cfg.get("video_segments") or 1), 8))
+    all_frames = []
+    for seg in range(segments):
+        fr = _svd_frames(url, svd, init_raw, width, height, frames, motion, fps)
+        if not fr:
+            break
+        all_frames += fr[1:] if seg > 0 else fr          # drop the duplicate boundary frame when chaining
+        init_raw = base64.b64decode(fr[-1].split(",", 1)[1] if "," in fr[-1] else fr[-1])   # last frame → next start
+    if not all_frames:
+        raise ToolError("The video model returned no frames.")
+    mp4 = _frames_to_mp4(all_frames, fps, interpolate, target_fps)
+    meta.update(parent=opts.get("image_id"), segments=segments, total_frames=len(all_frames))
+    nid = _vid_save(mp4, meta)
     return {"images": [{"id": nid, "video": True}]}
 
 
