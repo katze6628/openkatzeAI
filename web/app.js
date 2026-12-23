@@ -800,6 +800,15 @@ function newChat(focus = true){
   $("#sidebar").classList.remove("open");
   if(focus) $("#input").focus();
 }
+function newIncognito(){
+  if(busy) return;
+  cancelEdit();
+  current = {id: newId(), title: "Incognito", messages: [], folder: settings.folder || "", model: settings.model, updated: Date.now(), incognito: true};
+  drawAll();
+  $("#sidebar").classList.remove("open");
+  $("#input").focus();
+  toast("Incognito chat — nothing here is saved to disk or the search index.", 6000);
+}
 function branchFrom(i){
   if(busy){ toast("Wait for the current reply to finish."); return; }
   cancelEdit();
@@ -810,6 +819,26 @@ function branchFrom(i){
   save(); updateIndex(current); drawAll();
   $("#sidebar").classList.remove("open");
   toast("Branched into a new chat — your original is untouched.", 5000);
+}
+async function secondOpinion(i, reviewer){
+  if(busy){ toast("Wait for the current reply to finish."); return; }
+  const answer = current.messages[i]; if(!answer || !answer.content) return;
+  const ctx = current.messages.slice(0, i + 1).filter(m => !m._secondOpinion && (m.role === "user" || m.role === "assistant") && m.content)
+    .map(m => ({role: m.role, content: m.content}));
+  ctx.push({role: "user", content: "You are an independent reviewer. A different assistant wrote the answer above. "
+    + "Briefly: is it correct and complete? Point out any mistakes or missing points, and give a corrected or better answer if needed. Be concise."});
+  const msg = {role: "assistant", content: "", _secondOpinion: true, _model: reviewer, _live: true};
+  current.messages.splice(i + 1, 0, msg);
+  busy = true; drawMessages();
+  try{
+    if(reviewer !== settings.model) await selectModel(reviewer);
+    const r = await api("/api/chat", {method: "POST", body: JSON.stringify({model: reviewer,
+      messages: [{role: "system", content: "You give concise, honest second opinions on another assistant's answer."}, ...ctx],
+      stream: false, keep_alive: KEEP_ALIVE, options: {num_ctx: numCtx(reviewer)}})});
+    const data = await r.json();
+    msg.content = ((data.message || {}).content || "").trim() || "(no response)";
+  }catch(e){ msg.content = "Could not get a second opinion: " + e.message; }
+  finally{ msg._live = false; busy = false; save(); drawMessages(); }
 }
 async function loadIndex(){
   try{ chatIndex = (await (await api("/app/conversations")).json()).conversations || []; }
@@ -825,6 +854,7 @@ function updateIndex(c){
 const saving = {};
 function save(c = current, bump = true){
   if(!c || !c.messages.length) return;
+  if(c.incognito) return;                 // incognito chats are never written to disk or indexed
   if(bump) c.updated = Date.now();
   updateIndex(c); drawList();
   persist(c);
@@ -877,7 +907,7 @@ async function withChat(id, change){
 }
 async function deleteChat(id){
   const e = chatIndex.find(x => x.id === id);
-  if(!confirm(`Delete "${e ? e.title : "this conversation"}"? This cannot be undone.`)) return;
+  if(!confirm(`Forget "${e ? e.title : "this conversation"}"? It is deleted from disk and wiped from the search index. This cannot be undone.`)) return;
   try{ await api("/app/conversation/" + encodeURIComponent(id), {method: "DELETE"}); }
   catch(err){ toast(err.message); return; }
   chatIndex = chatIndex.filter(x => x.id !== id);
@@ -921,7 +951,7 @@ function chatRow(c, depth){
       {html: "Rename", onClick: () => renameChat(c.id)},
       {html: "Export as Markdown", onClick: () => exportChat(c.id)},
       "sep",
-      {html: "Delete", onClick: () => deleteChat(c.id)},
+      {html: "Forget (delete + wipe from search)", onClick: () => deleteChat(c.id)},
     ]);
   };
   return d;
@@ -988,6 +1018,11 @@ function drawMessages(){
     return;
   }
   col.innerHTML = "";
+  if(current.incognito){
+    const bn = document.createElement("div"); bn.className = "incognito-banner";
+    bn.textContent = "🕶 Incognito — this chat is not saved to disk or the search index, and disappears when you leave it.";
+    col.appendChild(bn);
+  }
   current.messages.forEach((m, i) => {
     if(i === current.summarisedUpTo && current.summary){
       const s = document.createElement("details"); s.className = "divider";
@@ -1089,8 +1124,9 @@ function fillMessage(d, m, i){
       }catch(e){ ub.disabled = false; toast("Undo failed: " + e.message); }
     };
   } else if(m.role === "assistant"){
-    d.className = "msg ai";
+    d.className = "msg ai" + (m._secondOpinion ? " opinion" : "");
     let html = "";
+    if(m._secondOpinion) html += `<div class="opinion-tag">⚖ Second opinion · ${esc(shortName(m._model || ""))}</div>`;
     if(m.thinking && m.thinking.trim()){
       const open = m._live && !m.content;
       html += `<details class="think"${open ? " open" : ""}><summary>${open ? "Thinking…" : "Thought process"}</summary><div>${esc(m.thinking.trim())}</div></details>`;
@@ -1103,7 +1139,7 @@ function fillMessage(d, m, i){
       if(st.tps) lastTps = st.tps;
       const meta = [shortName(m.model), st.tps ? st.tps + " tokens/s" : "", st.first ? "first word after " + st.first + " s" : "",
         st.secs ? st.secs + " s" : ""].filter(Boolean).join(" · ");
-      html += `<div class="actions"><button data-a="copy">Copy</button><button data-a="md" title="Download this answer as a Markdown file">↓ .md</button>${busy ? "" : `<button data-a="branch" title="Start a new chat that is a copy up to this point, to try a different direction">⑂ Branch</button>`}<span class="meta">${esc(meta)}</span></div>`;
+      html += `<div class="actions"><button data-a="copy">Copy</button><button data-a="md" title="Download this answer as a Markdown file">↓ .md</button>${busy ? "" : `<button data-a="branch" title="Start a new chat that is a copy up to this point, to try a different direction">⑂ Branch</button>${m._secondOpinion ? "" : `<button data-a="opinion" title="Have another local model review this answer">⚖ 2nd opinion</button>`}`}<span class="meta">${esc(meta)}</span></div>`;
     }
     if(m._error) html += `<div class="error">${esc(m._error)}</div>`;
     d.innerHTML = html;
@@ -1117,6 +1153,11 @@ function fillMessage(d, m, i){
     const c = d.querySelector('[data-a="copy"]'); if(c) c.onclick = () => copy(m.content, c);
     const mdb = d.querySelector('[data-a="md"]'); if(mdb) mdb.onclick = () => saveText((current.title || "answer").replace(/[^\w.-]+/g, "-").slice(0, 60) + ".md", m.content || "");
     const br = d.querySelector('[data-a="branch"]'); if(br) br.onclick = () => branchFrom(i);
+    const so = d.querySelector('[data-a="opinion"]'); if(so) so.onclick = ev => {
+      const others = models.filter(x => x.name !== (m._model || settings.model));
+      const choices = (others.length ? others : models).map(x => ({html: shortName(x.name), onClick: () => secondOpinion(i, x.name)}));
+      showMenu(ev.currentTarget, choices.length ? choices : [{html: "No other models installed", onClick: () => {}}]);
+    };
   }
   d.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy(b.closest(".code").querySelector("code").textContent, b));
   d.querySelectorAll("[data-run]").forEach(b => b.onclick = () => runCode(b));
@@ -1470,6 +1511,12 @@ function systemPrompt(withTools, model){
   if(memory.trim()) s += `\n\nThings you remembered earlier (newer than your own knowledge):\n${memory.trim()}`;
   if(current && current.summary) s += `\n\nSummary of the earlier part of this conversation (you no longer see those messages):\n${current.summary}`;
   if(settings.instructions.trim()) s += `\n\nInstructions from the user (these take priority over everything above):\n${settings.instructions.trim()}`;
+  const proj = (settings.projects || []).find(p => p.id === settings.project);
+  const facts = proj && typeof proj.facts === "string" ? proj.facts.trim() : "";
+  if(facts){
+    const lines = facts.split("\n").map(x => x.trim()).filter(Boolean);
+    s += `\n\nKnown facts about this project "${proj.name}" (treat them as given and true):\n` + lines.map(x => "- " + x).join("\n");
+  }
   return s;
 }
 async function loadMemory(){
@@ -1528,6 +1575,7 @@ function messagesForModel(withTools, model){
       if(imgs.length && can(model, "vision")) u.images = imgs;
       out.push(u);
     } else if(m.role === "assistant"){
+      if(m._secondOpinion) continue;                // reviews are shown but kept out of the model's history
       if(!m.content && !(m.tool_calls && m.tool_calls.length)) continue;
       const a = {role: "assistant", content: m.content || ""};
       if(m.tool_calls && m.tool_calls.length){ if(!withTools) continue; a.tool_calls = m.tool_calls; }
@@ -2042,6 +2090,7 @@ document.addEventListener("keydown", e => {
 function paletteCommands(){
   const cmds = [
     {label: "New chat", key: "Ctrl K", run: () => { newChat(); $("#input").focus(); }},
+    {label: "New incognito chat (not saved)", run: () => newIncognito()},
     {label: "Focus the message box", key: "/", run: () => $("#input").focus()},
     {label: "Choose a model", run: () => $("#modelBtn").click()},
     {label: "Choose the work folder", run: () => $("#folderBtn").click()},
@@ -2471,7 +2520,17 @@ function drawProjects(){
     : `<span class="explain">No projects yet. Set a folder, model and (optionally) a persona, then save them as a project.</span>`;
   el.querySelectorAll("[data-projuse]").forEach(b => b.onclick = () => useProject(b.dataset.projuse));
   el.querySelectorAll("[data-projdel]").forEach(b => b.onclick = () => { settings.projects = settings.projects.filter(p => p.id !== b.dataset.projdel); if(settings.project === b.dataset.projdel) settings.project = ""; saveSettings(); drawProjects(); });
+  const active = settings.projects.find(p => p.id === settings.project);
+  const wrap = $("#projFactsWrap");
+  if(wrap){
+    wrap.hidden = !active;
+    if(active) $("#projFacts").value = active.facts || "";
+  }
 }
+$("#projFacts") && ($("#projFacts").onchange = () => {
+  const active = (settings.projects || []).find(p => p.id === settings.project);
+  if(active){ active.facts = $("#projFacts").value; saveSettings(); }
+});
 function useProject(id){
   const p = (settings.projects || []).find(x => x.id === id); if(!p) return;
   settings.project = id;

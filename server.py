@@ -2591,6 +2591,21 @@ def conversation_write(c):
         safe_write(path, json.dumps(c, ensure_ascii=False), private=True)
 
 
+def conv_index_remove(cid):
+    """Drop one conversation from the semantic index right away, so a deleted chat leaves no trace."""
+    path = _conv_index_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            idx = json.load(f)
+    except (OSError, ValueError):
+        return
+    if isinstance(idx, dict) and (idx.get("convs") or {}).pop(cid, None) is not None:
+        try:
+            safe_write(path, json.dumps(idx, ensure_ascii=False), private=True)
+        except (OSError, ToolError, ValueError):
+            pass
+
+
 def conversation_delete(cid):
     path = _conversation_path(cid)
     for p in (path, _previous_path(path)):
@@ -2598,6 +2613,7 @@ def conversation_delete(cid):
             os.unlink(p)
         except FileNotFoundError:
             pass
+    conv_index_remove(cid)
 
 
 def conversations_delete_all():

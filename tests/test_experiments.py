@@ -819,6 +819,22 @@ class AgentImages(Base):
                         "the steering note should appear in the agent conversation")
 
 
+class ForgetConversation(Base):
+    """Deleting a conversation also wipes it from the semantic search index."""
+    def test_delete_purges_conv_index(self):
+        cid = "conv-forget-1"
+        s.conversation_write({"id": cid, "title": "secret", "updated": 1,
+                              "messages": [{"role": "user", "content": "the password is hunter2"},
+                                           {"role": "assistant", "content": "noted"}]})
+        s.conv_index_update()
+        path = s._conv_index_path()
+        with open(path, encoding="utf-8") as f:
+            self.assertIn(cid, json.load(f).get("convs", {}))
+        s.conversation_delete(cid)
+        with open(path, encoding="utf-8") as f:
+            self.assertNotIn(cid, json.load(f).get("convs", {}))
+
+
 class ImageGen(Base):
     """Image generation talks to a local Stable-Diffusion server (here, a fake one) and never a cloud service."""
     PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="

@@ -3,6 +3,20 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.39.0 – 23 December 2026
+
+**Project facts, second opinions, and incognito.**
+
+- **Project facts**: give a project a list of facts (one per line) in Settings and
+  the model always gets them, as given, in every chat under that project.
+- **Second opinion**: every answer has a **⚖ 2nd opinion** button that has another
+  installed model review it — shown as a labelled note, kept out of the normal
+  back-and-forth so it doesn't skew later replies.
+- **Incognito chat**: start one from the command palette; it is never written to
+  disk or the search index and disappears when you leave it. And **Forget** (the
+  old Delete) now also wipes a conversation from the semantic search index, not
+  just from disk.
+
 ## 1.38.0 – 23 December 2026
 
 **Image → prompt, style presets, and a compare slider.**
