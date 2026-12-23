@@ -3,6 +3,13 @@
 Every release of OpenKatzeAI. `./start.sh --update` installs the newest
 release; the app shows the notes of a new version once, after the update.
 
+## 1.45.1 – 23 December 2026
+
+**AMD install fix (take 2).** The installer now uses the **ROCm 6.3** PyTorch index,
+which has wheels for Python 3.13 (ROCm 6.2 stopped at 3.12). This fixes "No matching
+distribution found for torch" on Debian 13 / Python 3.13 without needing to install an
+older Python. Override with `OPENKATZEAI_TORCH_INDEX` if your card needs a different build.
+
 ## 1.45.0 – 23 December 2026
 
 **Longer clips, smoother motion, AnimateDiff — and an AMD install fix.**

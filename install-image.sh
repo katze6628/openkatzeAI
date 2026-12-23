@@ -88,10 +88,11 @@ GPU="cpu"
 if command -v rocminfo >/dev/null 2>&1 || [ -d /opt/rocm ]; then GPU="amd"
 elif command -v nvidia-smi >/dev/null 2>&1; then GPU="nvidia"; fi
 echo "      Using: $GPU"
+# ROCm 6.3 ships torch wheels for Python 3.10-3.13 (ROCm 6.2 stopped at 3.12). Override with OPENKATZEAI_TORCH_INDEX.
 case "$GPU" in
-  amd) TORCH_IDX="https://download.pytorch.org/whl/rocm6.2" ;;
-  nvidia) TORCH_IDX="https://download.pytorch.org/whl/cu124" ;;
-  *) TORCH_IDX="https://download.pytorch.org/whl/cpu" ;;
+  amd) TORCH_IDX="${OPENKATZEAI_TORCH_INDEX:-https://download.pytorch.org/whl/rocm6.3}" ;;
+  nvidia) TORCH_IDX="${OPENKATZEAI_TORCH_INDEX:-https://download.pytorch.org/whl/cu124}" ;;
+  *) TORCH_IDX="${OPENKATZEAI_TORCH_INDEX:-https://download.pytorch.org/whl/cpu}" ;;
 esac
 # Runtime env OpenKatzeAI applies when it starts the server (helps AMD cards ROCm doesn't yet name).
 : > "$DATA/.okai-env"
@@ -156,22 +157,13 @@ if [ "$KIND" = "webui" ]; then
   if bash "$DATA/webui.sh" --skip-torch-cuda-test --exit >>"$LOG" 2>&1; then echo "      Done."
   else echo "      First-time setup did not finish cleanly. Last lines of $LOG:"; tail -n 20 "$LOG" || true; fi
 else
-  # PyTorch (especially the AMD/ROCm wheels) only ships for Python 3.10-3.12, so build the venv with one of those.
-  PYBIN=""
-  for p in python3.12 python3.11 python3.10 python3; do
+  # PyTorch ROCm 6.3 wheels cover Python 3.10-3.13. Prefer such an interpreter; fall back to python3.
+  PYBIN="python3"
+  for p in python3.13 python3.12 python3.11 python3.10 python3; do
     command -v "$p" >/dev/null 2>&1 || continue
     ver="$("$p" -c 'import sys;print(sys.version_info[0]*100+sys.version_info[1])' 2>/dev/null || echo 0)"
-    if [ "$ver" -ge 310 ] && [ "$ver" -le 312 ]; then PYBIN="$p"; break; fi
+    if [ "$ver" -ge 310 ] && [ "$ver" -le 313 ]; then PYBIN="$p"; break; fi
   done
-  if [ -z "$PYBIN" ]; then
-    echo "      PyTorch needs Python 3.10-3.12, but none was found (your python3 is $(python3 -V 2>&1))."
-    if command -v apt-get >/dev/null 2>&1; then
-      echo "      Install one and re-run, e.g.:  sudo apt-get install -y python3.12 python3.12-venv"
-    else
-      echo "      Install Python 3.12 (with venv) and re-run."
-    fi
-    exit 1
-  fi
   echo "      Building the Python environment with $PYBIN ($("$PYBIN" -V 2>&1))..."
   rm -rf "$DATA/venv"
   "$PYBIN" -m venv "$DATA/venv"
